@@ -5,6 +5,7 @@ const crypto = require('crypto');
 // Hàm đệ quy kiểm tra các toán tử nguy hiểm như $gt, $ne, $where, $regex, $or...
 const hasPoisonKey = (obj) => {
   if (!obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) return obj.some(hasPoisonKey);
   for (const key of Object.keys(obj)) {
     if (key.startsWith('$') || key.includes('.')) {
       return true;
@@ -42,7 +43,7 @@ const authLimiter = rateLimit({
 // Giới hạn tần suất chung cho toàn bộ API (chống spam/DDoS)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 500, // Tối đa 500 request trong 15 phút
+  max: 500,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -51,37 +52,57 @@ const apiLimiter = rateLimit({
   }
 });
 
-// 3. Bộ lọc chống XSS cơ bản (loại bỏ các thẻ script độc hại)
-const sanitizeXSS = (req, res, next) => {
-  const sanitizeString = (str) => {
-    if (typeof str !== 'string') return str;
-    return str.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-  };
+// 3. Bộ lọc chống XSS đệ quy sâu (deepSanitize): loại bỏ <script>, event handlers on*=, javascript:
+const sanitizeString = (str) => {
+  if (typeof str !== 'string') return str;
+  return str
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/<\/?(?:iframe|object|embed|form)\b[^>]*>/gi, '')
+    .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '');
+};
 
-  if (req.body && typeof req.body === 'object') {
-    for (const key of Object.keys(req.body)) {
-      if (typeof req.body[key] === 'string') {
-        req.body[key] = sanitizeString(req.body[key]);
-      }
+const deepSanitize = (value) => {
+  if (typeof value === 'string') return sanitizeString(value);
+  if (Array.isArray(value)) return value.map(deepSanitize);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      out[key] = deepSanitize(value[key]);
     }
+    return out;
+  }
+  return value;
+};
+
+const sanitizeXSS = (req, res, next) => {
+  if (req.body && typeof req.body === 'object') {
+    req.body = deepSanitize(req.body);
+  }
+  if (req.query && typeof req.query === 'object') {
+    req.query = deepSanitize(req.query);
   }
   next();
 };
 
-// 4. Xác thực chữ ký số HMAC-SHA256 cho thanh toán PayOS VietQR
+// 4. Xác thực chữ ký số HMAC-SHA256 cho thanh toán PayOS VietQR (dùng timingSafeEqual chống timing attack)
 const verifyPayOSSignature = (data, checksumKey, signature) => {
   try {
-    // Sắp xếp các khoá theo thứ tự bảng chữ cái để tạo chuỗi dữ liệu ký
+    if (!data || !checksumKey || !signature) return false;
     const sortedKeys = Object.keys(data).sort();
-    const signData = sortedKeys.map(k => `${k}=${data[k]}`).join('&');
-    const computedSignature = crypto.createHmac('sha256', checksumKey).update(signData).digest('hex');
-    return computedSignature === signature;
-  } catch (err) {
+    const signData = sortedKeys.map(k => `${k}=${data[k] ?? ''}`).join('&');
+    const computed = crypto.createHmac('sha256', checksumKey).update(signData).digest('hex');
+    const a = Buffer.from(computed, 'utf8');
+    const b = Buffer.from(String(signature), 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
     return false;
   }
 };
 
 module.exports = {
+  hasPoisonKey,
+  deepSanitize,
   preventNoSqlInjection,
   authLimiter,
   apiLimiter,

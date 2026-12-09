@@ -9,6 +9,7 @@ import { CheckoutForm, Order } from '../../types';
 import './CheckoutPage.css';
 
 const formatPrice = (n: number) => new Intl.NumberFormat('vi-VN').format(n) + '₫';
+const FREE_SHIPPING_THRESHOLD = 200000;
 
 type Step = 'shipping' | 'payment';
 
@@ -20,7 +21,7 @@ const INITIAL_FORM: CheckoutForm = {
     address: '', apartment: '', city: '',
     country: 'Vietnam', postalCode: '', phone: '',
   },
-  shippingMethod: 'free',
+  shippingMethod: 'standard',
   payment: { method: 'payos' },
 };
 
@@ -112,7 +113,16 @@ const CheckoutPage: React.FC = () => {
     }
   };
 
-  const shippingFee = form.shippingMethod === 'standard' ? 30000 : form.shippingMethod === 'express' ? 60000 : 0;
+  const isFreeShippingEligible = subtotal >= FREE_SHIPPING_THRESHOLD;
+
+  useEffect(() => {
+    if (!isFreeShippingEligible && form.shippingMethod === 'free') {
+      setForm(prev => ({ ...prev, shippingMethod: 'standard' }));
+    }
+  }, [isFreeShippingEligible, form.shippingMethod]);
+
+  const effectiveShippingMethod = !isFreeShippingEligible && form.shippingMethod === 'free' ? 'standard' : form.shippingMethod;
+  const shippingFee = effectiveShippingMethod === 'standard' ? 30000 : effectiveShippingMethod === 'express' ? 60000 : 0;
   const grandTotal = total + shippingFee;
 
   const handleApplyDiscount = async () => {
@@ -428,17 +438,27 @@ const CheckoutPage: React.FC = () => {
                 <h3>Phương Thức Vận Chuyển</h3>
                 <div className="checkout-shipping-methods">
                   {[
-                    { id: 'free', label: 'Miễn phí cho đơn từ 10tr', price: subtotal >= 10000000 ? 'Miễn phí' : '0₫', disabled: false },
+                    {
+                      id: 'free',
+                      label: 'Miễn phí cho đơn từ 200.000₫',
+                      price: isFreeShippingEligible ? 'Miễn phí' : 'Chưa đủ điều kiện',
+                      disabled: !isFreeShippingEligible,
+                    },
                     { id: 'standard', label: 'Tiêu chuẩn (3–5 ngày)', price: '30.000₫', disabled: false },
                     { id: 'express', label: 'Nhanh (1–2 ngày)', price: '60.000₫', disabled: false },
                   ].map(m => (
-                    <label key={m.id} className={`checkout-shipping-method ${form.shippingMethod === m.id ? 'active' : ''}`}>
+                    <label
+                      key={m.id}
+                      className={`checkout-shipping-method ${form.shippingMethod === m.id ? 'active' : ''}`}
+                      style={m.disabled ? { opacity: 0.5, cursor: 'not-allowed', pointerEvents: 'none' } : undefined}
+                    >
                       <input
                         type="radio"
                         name="shippingMethod"
                         value={m.id}
+                        disabled={m.disabled}
                         checked={form.shippingMethod === m.id}
-                        onChange={e => setForm(p => ({ ...p, shippingMethod: e.target.value as CheckoutForm['shippingMethod'] }))}
+                        onChange={e => !m.disabled && setForm(p => ({ ...p, shippingMethod: e.target.value as CheckoutForm['shippingMethod'] }))}
                       />
                       <span className="checkout-shipping-method__radio" />
                       <span className="checkout-shipping-method__label">{m.label}</span>

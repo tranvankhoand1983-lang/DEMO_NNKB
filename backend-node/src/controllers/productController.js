@@ -1,29 +1,68 @@
 const Product = require('../models/Product');
+const Category = require('../models/Category');
+const Material = require('../models/Material');
+
+const resolveCategory = async (dto) => {
+  if (dto.categoryId) {
+    const cat = await Category.findOne({ id: Number(dto.categoryId) });
+    if (cat) return cat;
+  }
+  if (dto.category) {
+    const rx = { $regex: `^${String(dto.category).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+    return Category.findOne({ $or: [{ slug: rx }, { name: rx }] });
+  }
+  return null;
+};
+
+const resolveMaterial = async (dto) => {
+  if (dto.materialId) {
+    const mat = await Material.findOne({ id: Number(dto.materialId) });
+    if (mat) return mat;
+  }
+  if (dto.material) {
+    const rx = { $regex: `^${String(dto.material).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+    return Material.findOne({ $or: [{ slug: rx }, { name: rx }] });
+  }
+  return null;
+};
+
+const getNextVariantId = async () => {
+  const prods = await Product.find({}, { 'variants.id': 1 });
+  let maxId = 0;
+  for (const p of prods) {
+    for (const v of (p.variants || [])) {
+      if (v.id && Number(v.id) > maxId) maxId = Number(v.id);
+    }
+  }
+  return maxId + 1;
+};
 
 // GET /api/products
 exports.getProducts = async (req, res) => {
   try {
     const { search, category, material, minPrice, maxPrice, sort } = req.query;
-    let query = {};
+    const andConditions = [];
 
-    if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { sku: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } }
-      ];
+    if (search && typeof search === 'string' && search.trim()) {
+      const rx = { $regex: search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+      andConditions.push({
+        $or: [{ name: rx }, { sku: rx }, { description: rx }, { categoryName: rx }]
+      });
     }
-    if (category) {
-      query.$or = [{ category: category }, { categoryName: category }];
+    if (category && typeof category === 'string') {
+      andConditions.push({ $or: [{ category }, { categoryName: category }] });
     }
-    if (material) {
-      query.$or = [{ material: material }, { materialName: material }];
+    if (material && typeof material === 'string') {
+      andConditions.push({ $or: [{ material }, { materialName: material }] });
     }
     if (minPrice || maxPrice) {
-      query.price = {};
-      if (minPrice) query.price.$gte = Number(minPrice);
-      if (maxPrice) query.price.$lte = Number(maxPrice);
+      const priceCond = {};
+      if (minPrice) priceCond.$gte = Number(minPrice);
+      if (maxPrice) priceCond.$lte = Number(maxPrice);
+      andConditions.push({ price: priceCond });
     }
+
+    const query = andConditions.length ? { $and: andConditions } : {};
 
     let sortOption = { id: 1 };
     if (sort === 'price-asc') sortOption = { price: 1 };
@@ -43,45 +82,136 @@ exports.getProductById = async (req, res) => {
   try {
     const id = Number(req.params.id);
     const product = await Product.findOne({ id });
-    if (!product) {
-      return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
-    }
+    if (!product) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
     res.json(product);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
-// POST /api/products
+// POST /api/products (Admin)
 exports.createProduct = async (req, res) => {
   try {
-    const maxProd = await Product.findOne().sort({ id: -1 });
-    const newId = maxProd ? maxProd.id + 1 : 1;
-    
-    const prodData = { ...req.body, id: newId };
-    if (!prodData.images && prodData.detailedImages) {
-      prodData.images = prodData.detailedImages.map(img => img.url);
+    const dto = req.body || {};
+    if (dto.sku) {
+      const dup = await Product.findOne({
+        sku: { $regex: `^${String(dto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' }
+      });
+      if (dup) return res.status(400).json({ message: `Mã SKU '${dto.sku}' đã tồn tại trong hệ thống.` });
     }
-    const product = await Product.create(prodData);
+
+    const [maxProd, cat, mat, startVarId] = await Promise.all([
+      Product.findOne().sort({ id: -1 }),
+      resolveCategory(dto),
+      resolveMaterial(dto),
+      getNextVariantId()
+    ]);
+
+    const newId = maxProd ? maxProd.id + 1 : 1;
+    let nextVarId = startVarId;
+    const variants = (dto.variants || []).map(v => ({
+      ...v,
+      id: v.id && Number(v.id) > 0 ? Number(v.id) : nextVarId++,
+      productId: newId,
+      stockQuantity: Number(v.stockQuantity) || 0,
+      isSale: Boolean(v.isSale),
+      inStock: (Number(v.stockQuantity) || 0) > 0,
+      createdAt: new Date()
+    }));
+
+    const images = Array.isArray(dto.images)
+      ? dto.images
+      : (dto.detailedImages ? dto.detailedImages.map(i => i.url) : []);
+    const totalStock = variants.length
+      ? variants.reduce((s, v) => s + (v.stockQuantity || 0), 0)
+      : (Number(dto.stockQuantity) || 0);
+
+    const product = await Product.create({
+      ...dto,
+      id: newId,
+      category: cat ? cat.slug : (dto.category || ''),
+      categoryId: cat ? cat.id : (dto.categoryId || null),
+      categoryName: cat ? cat.name : (dto.categoryName || ''),
+      material: mat ? mat.slug : (dto.material || ''),
+      materialId: mat ? mat.id : (dto.materialId || null),
+      materialName: mat ? mat.name : (dto.materialName || ''),
+      images,
+      variants,
+      availableSizes: [...new Set(variants.map(v => v.size).filter(Boolean))],
+      stockQuantity: totalStock,
+      inStock: totalStock > 0
+    });
     res.status(201).json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
-// PUT /api/products/:id
+// PUT /api/products/:id (Admin)
 exports.updateProduct = async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const product = await Product.findOneAndUpdate({ id }, req.body, { new: true });
-    if (!product) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
+    const dto = req.body || {};
+    const existing = await Product.findOne({ id });
+    if (!existing) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
+
+    if (dto.sku) {
+      const dup = await Product.findOne({
+        sku: { $regex: `^${String(dto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+        id: { $ne: id }
+      });
+      if (dup) return res.status(400).json({ message: `Mã SKU '${dto.sku}' đã bị trùng với một sản phẩm khác.` });
+    }
+
+    const [cat, mat, startVarId] = await Promise.all([
+      resolveCategory(dto),
+      resolveMaterial(dto),
+      getNextVariantId()
+    ]);
+
+    let nextVarId = startVarId;
+    const variants = Array.isArray(dto.variants)
+      ? dto.variants.map(v => ({
+          ...v,
+          id: v.id && Number(v.id) > 0 ? Number(v.id) : nextVarId++,
+          productId: id,
+          stockQuantity: Number(v.stockQuantity) || 0,
+          isSale: Boolean(v.isSale),
+          inStock: (Number(v.stockQuantity) || 0) > 0
+        }))
+      : existing.variants;
+
+    const totalStock = variants.length
+      ? variants.reduce((s, v) => s + (v.stockQuantity || 0), 0)
+      : (dto.stockQuantity !== undefined ? Number(dto.stockQuantity) : existing.stockQuantity);
+
+    const updateData = {
+      ...dto,
+      id,
+      variants,
+      availableSizes: [...new Set(variants.map(v => v.size).filter(Boolean))],
+      stockQuantity: totalStock,
+      inStock: totalStock > 0
+    };
+    if (cat) {
+      updateData.category = cat.slug;
+      updateData.categoryId = cat.id;
+      updateData.categoryName = cat.name;
+    }
+    if (mat) {
+      updateData.material = mat.slug;
+      updateData.materialId = mat.id;
+      updateData.materialName = mat.name;
+    }
+
+    const product = await Product.findOneAndUpdate({ id }, updateData, { new: true });
     res.json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
-// DELETE /api/products/:id
+// DELETE /api/products/:id (Admin)
 exports.deleteProduct = async (req, res) => {
   try {
     const id = Number(req.params.id);

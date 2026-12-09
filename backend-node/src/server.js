@@ -125,6 +125,11 @@ app.use('/api/statistics', statisticsRoutes);
 app.use('/api/chat', chatRoutes);
 
 // Start Server
+const { expireOverdueOrders } = require('./controllers/orderController');
+setInterval(() => {
+  expireOverdueOrders().catch(err => console.error('Auto-expire orders error:', err.message));
+}, 30000);
+
 app.listen(PORT, () => {
   console.log(`=======================================================`);
   console.log(`  VELMORA SECURE BACKEND NODEJS SERVER STARTED         `);

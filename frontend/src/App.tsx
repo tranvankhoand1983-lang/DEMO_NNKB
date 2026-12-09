@@ -31,6 +31,7 @@ import AdminLayout from './pages/admin/AdminLayout';
 import Dashboard from './pages/admin/Dashboard';
 import ProductList from './pages/admin/ProductList';
 import CategoryList from './pages/admin/CategoryList';
+import MaterialList from './pages/admin/MaterialList';
 import PromotionList from './pages/admin/PromotionList';
 import CustomerList from './pages/admin/CustomerList';
 import ContentManagement from './pages/admin/ContentManagement';
@@ -74,6 +75,7 @@ function AppContent() {
         <Route index element={<Dashboard />} />
         <Route path="products" element={<ProductList />} />
         <Route path="categories" element={<CategoryList />} />
+        <Route path="materials" element={<MaterialList />} />
         <Route path="promotions" element={<PromotionList />} />
         <Route path="customers" element={<CustomerList />} />
         <Route path="content" element={<ContentManagement />} />

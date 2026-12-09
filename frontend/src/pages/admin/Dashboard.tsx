@@ -116,7 +116,7 @@ const Dashboard: React.FC = () => {
             <tbody>
               {data.recentOrders.map(order => (
                 <tr key={order.id}>
-                  <td><strong>ORD-{order.id}</strong></td>
+                  <td><strong>{String(order.id).startsWith('ORD-') ? order.id : `ORD-${order.id}`}</strong></td>
                   <td>{order.customerName}</td>
                   <td>{new Intl.NumberFormat('vi-VN').format(order.totalPrice)}₫</td>
                   <td>

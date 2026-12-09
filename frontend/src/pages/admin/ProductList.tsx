@@ -21,6 +21,8 @@ interface Product {
   sku: string;
   name: string;
   category: string;
+  material?: string;
+  materialName?: string;
   price: number;
   originalPrice: number;
   inStock: boolean;
@@ -55,6 +57,7 @@ const ProductList: React.FC = () => {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
+  const [materials, setMaterials] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<number | null>(null);
@@ -67,6 +70,7 @@ const ProductList: React.FC = () => {
     sku: '',
     name: '',
     category: '', // Will store Slug
+    material: '', // Will store Material Slug
     price: '',
     originalPrice: '',
     description: '',
@@ -81,12 +85,14 @@ const ProductList: React.FC = () => {
   const fetchProducts = async () => {
     try {
       setIsLoading(true);
-      const [pRes, cRes] = await Promise.all([
+      const [pRes, cRes, mRes] = await Promise.all([
         api.get(`/products?search=${encodeURIComponent(searchKeyword)}`),
-        api.get('/categories')
+        api.get('/categories'),
+        api.get('/materials')
       ]);
       setProducts(pRes.data);
       setCategories(cRes.data);
+      setMaterials(mRes.data);
     } catch (err) {
       console.error(err);
     } finally {
@@ -101,11 +107,15 @@ const ProductList: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const selectedCat = categories.find((c: any) => c.slug === formData.category);
+    const selectedMat = materials.find((m: any) => (m.slug || m.id) === formData.material);
     const dataToSubmit = {
       sku: formData.sku,
       name: formData.name,
       categoryId: selectedCat ? selectedCat.id : 0,
       category: formData.category, // Backend maps this slug to CategoryId if categoryId is 0
+      materialId: selectedMat ? selectedMat.numericId : 0,
+      material: formData.material,
+      materialName: selectedMat ? (selectedMat.label || selectedMat.name) : '',
       price: Number(formData.price) || 0,
       originalPrice: Number(formData.originalPrice) || 0,
       description: formData.description,
@@ -198,7 +208,7 @@ const ProductList: React.FC = () => {
         <button className="btn-primary" onClick={() => {
           setEditingProduct(null);
           setFormData({ 
-            sku: '', name: '', category: '', price: '', originalPrice: '', 
+            sku: '', name: '', category: '', material: '', price: '', originalPrice: '', 
             description: '', originStory: '', imageUrl: '', 
             isNew: false, isSale: false, stockQuantity: '0', 
             variants: [{ sku: '', size: '', price: '', originalPrice: '', stockQuantity: '' }] 
@@ -273,7 +283,8 @@ const ProductList: React.FC = () => {
                       setFormData({
                         sku: p.sku || '',
                         name: p.name,
-                        category: p.category, 
+                        category: p.category,
+                        material: p.material || '',
                         price: p.price?.toString() || '',
                         originalPrice: p.originalPrice?.toString() || '',
                         description: p.description || '',
@@ -378,6 +389,40 @@ const ProductList: React.FC = () => {
                     <option value="">Chọn danh mục</option>
                     {categories.map(c => <option key={c.id} value={c.slug}>{c.name}</option>)}
                   </select>
+                </div>
+                <div className="form-group">
+                  <label>Chất liệu</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingTop: 6 }}>
+                    {materials.map((m: any) => {
+                      const matSlug = m.slug || m.id;
+                      const matLabel = m.label || m.name;
+                      const isChecked = formData.material === matSlug;
+                      return (
+                        <label
+                          key={matSlug}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            cursor: 'pointer',
+                            fontSize: 13,
+                            fontWeight: isChecked ? 600 : 400,
+                            padding: '6px 10px',
+                            borderRadius: 6,
+                            border: isChecked ? '1px solid #c9a96e' : '1px solid #ddd',
+                            background: isChecked ? '#fdfaf3' : '#fff'
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => setFormData({ ...formData, material: isChecked ? '' : matSlug })}
+                          />
+                          <span>{matLabel}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                   <label>URL Hình ảnh chính <span className="required-star">*</span></label>

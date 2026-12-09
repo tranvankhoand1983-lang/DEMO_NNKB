@@ -3,176 +3,217 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
+// Cookie bảo mật chứa JWT (HttpOnly + SameSite, Secure khi chạy HTTPS/production)
+const cookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true',
+  sameSite: 'lax',
+  maxAge: 7 * 24 * 3600 * 1000,
+  path: '/'
+});
+
+// Tương đương CreateToken() bên C#: NameIdentifier, userId, Email, Role, FullName
 const generateToken = (user) => {
   return jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
-    process.env.JWT_SECRET || 'velmora_super_secure_jwt_secret_key_2026_epu',
+    { id: user.id, userId: user.id, email: user.email, role: user.role, fullName: user.fullName },
+    process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
 };
 
+const sendAuth = (res, user, extraUserFields = {}) => {
+  const token = generateToken(user);
+  res.cookie('token', token, cookieOptions());
+  return res.json({
+    token,
+    user: {
+      id: user.id,
+      name: user.fullName,
+      email: user.email,
+      role: user.role,
+      ...extraUserFields
+    }
+  });
+};
+
+const verifyPassword = async (plain, stored) => {
+  if (!stored) return false;
+  if (stored.startsWith('$2')) {
+    try {
+      return await bcrypt.compare(plain, stored);
+    } catch {
+      return stored === plain;
+    }
+  }
+  return stored === plain;
+};
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const findByEmailInsensitive = (email) =>
+  User.findOne({ email: { $regex: `^${escapeRegex(email)}$`, $options: 'i' } });
+
+// POST /api/account/register
 exports.register = async (req, res) => {
   try {
-    const { fullName, email, password } = req.body;
-    if (!email || !password || !fullName) {
-      return res.status(400).json({ message: 'Vui lòng điền đầy đủ họ tên, email và mật khẩu' });
+    const { fullName, email, password, phone, address } = req.body;
+    if (typeof email !== 'string' || typeof password !== 'string' || typeof fullName !== 'string' || !email || !password || !fullName) {
+      return res.status(400).send('Thông tin đăng ký không hợp lệ');
     }
 
     const existing = await User.findOne({ email });
-    if (existing) {
-      return res.status(400).json({ message: 'Email này đã được sử dụng' });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    if (existing) return res.status(400).send('Email already exists');
 
     const user = await User.create({
       id: crypto.randomUUID(),
       fullName,
       name: fullName,
       email,
-      password: hashedPassword,
+      password: await bcrypt.hash(password, 11),
+      phone: phone || null,
+      defaultAddress: address || null,
+      address: address || null,
       role: 'customer',
       provider: 'email',
       isActive: true
     });
 
-    const token = generateToken(user);
-    res.cookie('token', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', maxAge: 7 * 24 * 3600 * 1000 });
-    res.status(201).json({
-      token,
-      user: {
-        id: user.id,
-        name: user.fullName,
-        fullName: user.fullName,
-        email: user.email,
-        role: user.role,
-        provider: user.provider,
-        avatar: user.avatar
-      }
-    });
+    return sendAuth(res, user);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).send(err.message);
   }
 };
 
+// POST /api/account/login
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Vui lòng nhập email và mật khẩu' });
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+    const user = email ? await findByEmailInsensitive(email) : null;
+    if (!user || !user.password) {
+      return res.status(401).send('Email hoặc mật khẩu không chính xác.');
     }
 
-    const user = await User.findOne({ email });
-    if (!user) {
-      return res.status(400).json({ message: 'Email hoặc mật khẩu không chính xác' });
-    }
+    const ok = await verifyPassword(password, user.password);
+    if (!ok) return res.status(401).send('Email hoặc mật khẩu không chính xác.');
 
     if (!user.isActive) {
-      return res.status(403).json({ message: 'Tài khoản của bạn đã bị khoá' });
+      return res.status(401).send('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.');
     }
 
-    // Check plain admin pass or bcrypt
-    let isMatch = false;
-    if (user.password && user.password.startsWith('$2')) {
-      isMatch = await bcrypt.compare(password, user.password);
-    } else {
-      isMatch = user.password === password;
-    }
-
-    if (!isMatch) {
-      return res.status(400).json({ message: 'Email hoặc mật khẩu không chính xác' });
-    }
-
-    const token = generateToken(user);
-    res.cookie('token', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', maxAge: 7 * 24 * 3600 * 1000 });
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        name: user.fullName,
-        fullName: user.fullName,
-        email: user.email,
-        role: user.role,
-        provider: user.provider,
-        avatar: user.avatar
-      }
-    });
+    return sendAuth(res, user, { avatar: user.avatar });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).send(err.message);
   }
 };
 
+// POST /api/account/google-login  body: { token: <Google OAuth access_token> }
+// Giống C#: xác minh token với Google userinfo. Bổ sung kiểm tra audience (client id) để
+// chặn token được cấp cho ứng dụng khác (token substitution).
 exports.googleLogin = async (req, res) => {
   try {
-    const { email, name, avatar, googleId } = req.body;
-    if (!email) return res.status(400).json({ message: 'Thiếu thông tin email Google' });
+    const accessToken = req.body && req.body.token;
+    if (typeof accessToken !== 'string' || !accessToken) {
+      return res.status(400).send('Invalid Google Token');
+    }
 
-    let user = await User.findOne({ email });
+    const expectedClientId = process.env.GOOGLE_CLIENT_ID;
+    if (expectedClientId) {
+      const infoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`);
+      if (!infoRes.ok) return res.status(400).send('Invalid Google Token');
+      const info = await infoRes.json();
+      const aud = info.aud || info.azp;
+      if (aud !== expectedClientId) return res.status(400).send('Invalid Google Token Audience');
+    }
+
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!userInfoRes.ok) return res.status(400).send('Invalid Google Token');
+
+    const payload = await userInfoRes.json();
+    if (!payload || !payload.email) return res.status(400).send('Invalid Google Token Payload');
+
+    let user = await User.findOne({ email: payload.email });
     if (!user) {
       user = await User.create({
         id: crypto.randomUUID(),
-        fullName: name || email.split('@')[0],
-        name: name || email.split('@')[0],
-        email,
-        avatar: avatar || null,
-        provider: 'google',
+        fullName: payload.name || 'Google User',
+        name: payload.name || 'Google User',
+        email: payload.email,
+        avatar: payload.picture || null,
         role: 'customer',
+        provider: 'google',
         isActive: true
       });
     }
 
-    const token = generateToken(user);
-    res.cookie('token', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', maxAge: 7 * 24 * 3600 * 1000 });
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        name: user.fullName,
-        fullName: user.fullName,
-        email: user.email,
-        role: user.role,
-        provider: user.provider,
-        avatar: user.avatar
-      }
-    });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-};
-
-exports.changePassword = async (req, res) => {
-  try {
-    const { currentPassword, newPassword } = req.body;
-    const user = await User.findOne({ id: req.user.id });
-    if (!user) return res.status(404).json({ message: 'Người dùng không tồn tại' });
-
-    let isMatch = false;
-    if (user.password && user.password.startsWith('$2')) {
-      isMatch = await bcrypt.compare(currentPassword, user.password);
-    } else {
-      isMatch = user.password === currentPassword;
+    if (!user.isActive) {
+      return res.status(401).send('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.');
     }
 
-    if (!isMatch) return res.status(400).json({ message: 'Mật khẩu hiện tại không chính xác' });
-
-    const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(newPassword, salt);
-    await user.save();
-
-    res.json({ message: 'Đổi mật khẩu thành công' });
+    return sendAuth(res, user, { avatar: user.avatar, provider: user.provider });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).send(err.message);
   }
 };
 
+// PUT /api/account/change-password  body: { currentPassword, newPassword }
+exports.changePassword = async (req, res) => {
+  try {
+    const user = await User.findOne({ id: req.user.id });
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+
+    if (!user.password) {
+      return res.status(400).json({ message: 'Tài khoản đăng nhập qua Google không thể đổi mật khẩu tại đây.' });
+    }
+
+    const { currentPassword, newPassword } = req.body;
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !newPassword) {
+      return res.status(400).json({ message: 'Dữ liệu không hợp lệ.' });
+    }
+
+    const ok = await verifyPassword(currentPassword, user.password);
+    if (!ok) return res.status(400).json({ field: 'currentPassword', message: 'Mật khẩu hiện tại không đúng.' });
+
+    user.password = await bcrypt.hash(newPassword, 11);
+    await user.save();
+    return res.json({ message: 'Mật khẩu đã được thay đổi thành công.' });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+};
+
+// POST /api/account/forgot-password  body: { email } (giữ nguyên hành vi bản C#)
 exports.forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.status(404).json({ message: 'Email không tồn tại trong hệ thống' });
-    res.json({ message: 'Đã gửi hướng dẫn đặt lại mật khẩu về email của bạn' });
+    const raw = req.body && req.body.email;
+    if (typeof raw !== 'string' || !raw) {
+      return res.status(400).json({ message: 'Email không được để trống.' });
+    }
+    const user = await findByEmailInsensitive(raw.trim().toLowerCase());
+    if (!user) return res.status(404).json({ message: 'Email này không tồn tại trong hệ thống.' });
+
+    if (user.provider === 'google') {
+      return res.status(400).json({ message: 'Tài khoản này đăng ký qua Google, vui lòng đăng nhập bằng Google.' });
+    }
+
+    const tempPassword = 'Velmora' + crypto.randomInt(100, 1000) + '@';
+    user.password = await bcrypt.hash(tempPassword, 11);
+    await user.save();
+
+    return res.json({
+      message: 'Khôi phục mật khẩu thành công!',
+      tempPassword,
+      hint: `Mật khẩu mới của bạn là: ${tempPassword}. Vui lòng đăng nhập và đổi lại mật khẩu trong trang Cá Nhân.`
+    });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: err.message });
   }
+};
+
+// POST /api/account/logout — xoá cookie JWT
+exports.logout = (req, res) => {
+  res.clearCookie('token', { ...cookieOptions(), maxAge: undefined });
+  return res.json({ message: 'Đã đăng xuất' });
 };

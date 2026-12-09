@@ -110,6 +110,7 @@ const OrderList: React.FC = () => {
                     onChange={(e) => updateStatus(o.id, e.target.value)}
                     style={{ padding: '4px 8px', borderRadius: '4px', border: '1px solid #ddd' }}
                   >
+                    <option value="Chờ thanh toán">Chờ thanh toán</option>
                     <option value="Chờ xác nhận">Chờ xác nhận</option>
                     <option value="Chờ lấy hàng">Chờ lấy hàng</option>
                     <option value="Chờ giao hàng">Chờ giao hàng</option>

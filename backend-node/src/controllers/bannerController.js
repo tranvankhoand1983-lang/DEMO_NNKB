@@ -2,17 +2,18 @@ const Banner = require('../models/Banner');
 
 exports.getBanners = async (req, res) => {
   try {
-    const banners = await Banner.find();
+    const banners = await Banner.find().sort({ id: -1 });
     res.json(banners);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// GET /api/banners/active — C# trả về MẢNG các banner đang kích hoạt
 exports.getActiveBanner = async (req, res) => {
   try {
-    const banner = await Banner.findOne({ isActive: true });
-    res.json(banner || null);
+    const banners = await Banner.find({ isActive: true }).sort({ id: -1 });
+    res.json(banners);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -43,7 +44,7 @@ exports.deleteBanner = async (req, res) => {
   try {
     const banner = await Banner.findOneAndDelete({ id: Number(req.params.id) });
     if (!banner) return res.status(404).json({ message: 'Không tìm thấy banner' });
-    res.json({ message: 'Xoá banner thành công' });
+    res.status(204).send();
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

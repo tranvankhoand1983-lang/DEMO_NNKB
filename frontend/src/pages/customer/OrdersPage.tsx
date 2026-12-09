@@ -8,21 +8,33 @@ import './OrdersPage.css';
 
 const formatPrice = (n: number) => new Intl.NumberFormat('vi-VN').format(n) + '₫';
 
+const formatCountdown = (ms: number) => {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${hrs}:${mins}:${secs}`;
+};
+
+type OrderWithExpiry = Order & { paymentExpiresAt?: string | null };
+
 const OrdersPage: React.FC = () => {
   const { user, isAuthenticated, openAuth } = useAuth();
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<OrderWithExpiry[]>([]);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Order | null>(null);
+  const [nowMs, setNowMs] = useState<number>(Date.now());
 
-  useEffect(() => {
-    const fetchOrders = async () => {
-      try {
-        const res = await api.get('/orders/my-orders');
-        // Map API DTO to the local Order type
-        const mappedOrders: Order[] = res.data.map((o: any) => ({
+  const fetchOrders = async () => {
+    try {
+      const res = await api.get('/orders/my-orders');
+      const mappedOrders: OrderWithExpiry[] = res.data.map((o: any) => {
+        const isPaid = (o.paymentStatus || '').toLowerCase() === 'paid';
+        return {
           id: o.id,
           date: o.createdAt,
-          paymentDate: o.paidAt || o.createdAt,
+          paymentDate: isPaid && o.paidAt ? o.paidAt : undefined,
+          paymentExpiresAt: o.paymentExpiresAt || null,
           items: o.items.map((item: any) => ({
             product: { name: item.productName, images: [item.productImage || ''] },
             quantity: item.quantity,
@@ -32,7 +44,7 @@ const OrdersPage: React.FC = () => {
           total: o.totalAmount,
           status: (() => {
             const s = (o.orderStatus || '');
-            if (s === 'Pending') return 'Chờ xác nhận';
+            if (s === 'Pending') return 'Chờ thanh toán';
             if (s === 'Confirmed') return 'Chờ lấy hàng';
             if (s === 'Processing') return 'Chờ lấy hàng';
             if (s === 'Shipping') return 'Chờ giao hàng';
@@ -41,7 +53,7 @@ const OrdersPage: React.FC = () => {
             return o.orderStatus;
           })(),
           paymentStatus: o.paymentStatus,
-          paymentMethod: o.paymentMethod || 'PayOS', // Fallback to PayOS if null
+          paymentMethod: o.paymentMethod || 'PayOS',
           shippingMethod: o.shippingMethod || 'Standard',
           recipientName: o.recipientName,
           email: o.email || '',
@@ -52,19 +64,39 @@ const OrdersPage: React.FC = () => {
           city: o.city || '',
           country: o.country || '',
           postalCode: o.postalCode || ''
-        }));
-        setOrders(mappedOrders);
-      } catch (err) {
-        console.error('Failed to fetch orders', err);
-      }
-    };
+        };
+      });
+      setOrders(mappedOrders);
+    } catch (err) {
+      console.error('Failed to fetch orders', err);
+    }
+  };
 
+  useEffect(() => {
     if (isAuthenticated && user) {
       fetchOrders();
     } else {
       setOrders([]);
     }
   }, [isAuthenticated, user]);
+
+  useEffect(() => {
+    const hasPending = orders.some(
+      o => o.paymentExpiresAt && o.paymentStatus?.toLowerCase() !== 'paid' && o.status !== 'Hủy'
+    );
+    if (!hasPending) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      const expired = orders.some(
+        o => o.paymentExpiresAt && o.paymentStatus?.toLowerCase() !== 'paid' && o.status !== 'Hủy' && new Date(o.paymentExpiresAt).getTime() <= current
+      );
+      if (expired) {
+        fetchOrders();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [orders]);
 
   if (!isAuthenticated) {
     return (
@@ -108,6 +140,11 @@ const OrdersPage: React.FC = () => {
                     </div>
                     <div className="order-card__date">
                       <span>Ngày đặt: {new Date(order.date).toLocaleDateString('vi-VN')}</span>
+                      {order.paymentExpiresAt && order.paymentStatus?.toLowerCase() !== 'paid' && order.status !== 'Hủy' && (
+                        <span style={{ marginLeft: '12px', color: '#e67e22', fontWeight: 600, fontSize: '13px' }}>
+                          • Hạn thanh toán: {formatCountdown(new Date(order.paymentExpiresAt).getTime() - nowMs)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -184,6 +221,7 @@ const OrdersPage: React.FC = () => {
                            {(() => {
                              const ps = (order.paymentStatus || '').toLowerCase();
                              const os = (order.status || '').toLowerCase();
+                             if (ps === 'refunded') return <span style={{ color: '#8e44ad', fontWeight: '600' }}>Đã hoàn tiền vào tài khoản</span>;
                              if (ps === 'paid' || os === 'chờ lấy hàng' || os === 'chờ giao hàng' || os === 'hoàn tất') return <span style={{ color: '#27ae60', fontWeight: '600' }}>Đã thanh toán</span>;
                              if (os === 'hủy' || ps === 'failed') return <span style={{ color: '#ef4444', fontWeight: '600' }}>Đã hủy</span>;
                              return <span style={{ color: '#f59e0b', fontWeight: '600' }}>Chưa thanh toán</span>;
@@ -191,7 +229,11 @@ const OrdersPage: React.FC = () => {
                          </div>
                         <div className="order-details__item">
                           <label>Thời gian thanh toán</label>
-                          <span>{new Date(order.paymentDate || order.date).toLocaleString('vi-VN')}</span>
+                          <span>
+                            {order.paymentDate
+                              ? new Date(order.paymentDate).toLocaleString('vi-VN')
+                              : 'Chưa thanh toán'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -243,19 +285,30 @@ const OrdersPage: React.FC = () => {
                         Tiếp tục thanh toán
                       </button>
                     )}
-                    {/* Nút hủy đơn - hiện khi chưa thanh toán và chưa hủy */}
-                    {order.paymentStatus?.toLowerCase() !== 'paid' && order.status !== 'Hủy' && order.status !== 'Hoàn tất' && (
+                    {/* Nút hủy đơn - cho phép hủy khi chưa hoàn tất và chưa hủy; nếu đã thanh toán sẽ hoàn tiền về tài khoản */}
+                    {order.status !== 'Hủy' && order.status !== 'Hoàn tất' && (
                       <button
                         className="btn-outline"
                         style={{ fontSize: '13px', padding: '8px 16px', color: '#e74c3c', borderColor: '#e74c3c' }}
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (window.confirm('Bạn có chắc muốn hủy đơn hàng này?')) {
+                          const isPaid = order.paymentStatus?.toLowerCase() === 'paid';
+                          const confirmMsg = isPaid
+                            ? `Đơn hàng này đã thanh toán (${formatPrice(order.total)}). Khi hủy, số tiền sẽ được hoàn lại vào tài khoản của bạn. Bạn có chắc muốn hủy?`
+                            : 'Bạn có chắc muốn hủy đơn hàng này?';
+                          if (window.confirm(confirmMsg)) {
                             try {
-                              await api.patch(`/orders/${order.id}/cancel`);
-                              setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'Hủy', paymentStatus: 'Failed' } : o));
-                            } catch (err) {
-                              alert('Có lỗi xảy ra khi hủy đơn hàng');
+                              const cancelRes = await api.patch(`/orders/${order.id}/cancel`);
+                              setOrders(orders.map(o => o.id === order.id ? {
+                                ...o,
+                                status: 'Hủy',
+                                paymentStatus: cancelRes.data?.paymentStatus || (isPaid ? 'Refunded' : 'Failed')
+                              } : o));
+                              if (cancelRes.data?.message) {
+                                alert(cancelRes.data.message);
+                              }
+                            } catch (err: any) {
+                              alert(err.response?.data?.message || 'Có lỗi xảy ra khi hủy đơn hàng');
                             }
                           }
                         }}

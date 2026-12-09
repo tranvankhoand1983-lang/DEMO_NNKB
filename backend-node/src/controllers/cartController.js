@@ -1,25 +1,91 @@
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 
+const formatCartItem = (ci, product) => {
+  const variants = product ? (product.variants || []) : [];
+  const variant = ci.variantId
+    ? variants.find(v => Number(v.id) === Number(ci.variantId)) || null
+    : null;
+  const images = product ? (product.images || []) : (ci.product?.images || []);
+  const stockQuantity = product ? (product.stockQuantity || 0) : 0;
+  const inStock = stockQuantity > 0 || variants.some(v => (v.stockQuantity || 0) > 0);
+
+  return {
+    id: ci.id,
+    quantity: ci.quantity,
+    size: variant?.size || ci.size || undefined,
+    variantId: ci.variantId || variant?.id || undefined,
+    product: product ? {
+      id: product.id,
+      sku: product.sku,
+      name: product.name,
+      price: product.price,
+      originalPrice: product.originalPrice,
+      category: product.category || '',
+      material: product.material || '',
+      images,
+      description: product.description || '',
+      isNew: Boolean(product.isNew),
+      isSale: Boolean(product.isSale),
+      inStock,
+      stockQuantity,
+      rating: product.rating || 5,
+      reviews: product.reviews || product.reviewCount || 0,
+      availableSizes: variants.map(v => v.size).filter(Boolean),
+      variants: variants.map(v => ({
+        id: v.id,
+        productId: v.productId || product.id,
+        sku: v.sku,
+        size: v.size,
+        price: v.price,
+        originalPrice: v.originalPrice,
+        stockQuantity: v.stockQuantity,
+        isSale: Boolean(v.isSale)
+      }))
+    } : ci.product,
+    variant: variant ? {
+      id: variant.id,
+      productId: variant.productId || product.id,
+      sku: variant.sku,
+      size: variant.size,
+      price: variant.price,
+      originalPrice: variant.originalPrice,
+      stockQuantity: variant.stockQuantity,
+      isSale: Boolean(variant.isSale)
+    } : null,
+    priceAtPurchase: variant?.price ?? product?.price ?? ci.product?.price ?? 0
+  };
+};
+
+// GET /api/carts
 exports.getCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    let cart = await Cart.findOne({ userId });
-    if (!cart) {
-      const maxC = await Cart.findOne().sort({ id: -1 });
-      const newId = maxC ? maxC.id + 1 : 1;
-      cart = await Cart.create({ id: newId, userId, items: [] });
+    const cart = await Cart.findOne({ userId });
+    if (!cart || !cart.items || cart.items.length === 0) {
+      return res.json([]);
     }
-    res.json(cart.items || []);
+
+    const productIds = [...new Set(cart.items.map(i => Number(i.productId)))];
+    const products = await Product.find({ id: { $in: productIds } });
+    const prodMap = new Map(products.map(p => [Number(p.id), p]));
+
+    const result = cart.items
+      .filter(ci => prodMap.has(Number(ci.productId)))
+      .map(ci => formatCartItem(ci, prodMap.get(Number(ci.productId))));
+
+    res.json(result);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// POST /api/carts/items
 exports.addToCart = async (req, res) => {
   try {
     const userId = req.user.id;
     const { productId, variantId, quantity, size } = req.body;
+    const qty = Math.max(1, Number(quantity) || 1);
 
     const product = await Product.findOne({ id: Number(productId) });
     if (!product) return res.status(404).json({ message: 'Sản phẩm không tồn tại' });
@@ -31,22 +97,22 @@ exports.addToCart = async (req, res) => {
       cart = await Cart.create({ id: newId, userId, items: [] });
     }
 
-    const existingItem = cart.items.find(i => 
-      i.productId === Number(productId) && 
-      (!variantId || i.variantId === Number(variantId)) &&
-      (!size || i.size === size)
+    const normVariantId = variantId !== undefined && variantId !== null ? Number(variantId) : null;
+    const existingItem = cart.items.find(i =>
+      Number(i.productId) === Number(productId) &&
+      (normVariantId !== null ? Number(i.variantId) === normVariantId : (i.size || '') === (size || ''))
     );
 
     if (existingItem) {
-      existingItem.quantity += (Number(quantity) || 1);
+      existingItem.quantity += qty;
     } else {
       const maxItemId = cart.items.reduce((max, i) => Math.max(max, i.id || 0), 0);
       cart.items.push({
         id: maxItemId + 1,
         cartId: cart.id,
         productId: Number(productId),
-        variantId: variantId ? Number(variantId) : null,
-        quantity: Number(quantity) || 1,
+        variantId: normVariantId,
+        quantity: qty,
         size: size || null,
         product: {
           id: product.id,
@@ -58,54 +124,79 @@ exports.addToCart = async (req, res) => {
     }
 
     await cart.save();
-    res.status(200).json(cart.items);
+    res.status(200).json({ message: 'Đã thêm vào giỏ hàng' });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
+// PUT /api/carts/items
 exports.updateQuantity = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { cartItemId, id, quantity } = req.body;
-    const targetId = Number(cartItemId || id);
+    const { cartItemId, id, productId, variantId, size, quantity } = req.body;
 
     const cart = await Cart.findOne({ userId });
     if (!cart) return res.status(404).json({ message: 'Giỏ hàng không tồn tại' });
 
-    const item = cart.items.find(i => i.id === targetId);
-    if (!item) return res.status(404).json({ message: 'Món hàng không tồn tại trong giỏ' });
+    let idx = -1;
+    if (cartItemId || id) {
+      const targetId = Number(cartItemId || id);
+      idx = cart.items.findIndex(i => Number(i.id) === targetId);
+    }
+    if (idx === -1 && productId !== undefined) {
+      const normVar = variantId !== undefined && variantId !== null ? Number(variantId) : null;
+      idx = cart.items.findIndex(i =>
+        Number(i.productId) === Number(productId) &&
+        (normVar !== null ? Number(i.variantId) === normVar : (!size || i.size === size))
+      );
+    }
+
+    if (idx === -1) return res.status(404).json({ message: 'Món hàng không tồn tại trong giỏ' });
 
     if (Number(quantity) <= 0) {
-      cart.items = cart.items.filter(i => i.id !== targetId);
+      cart.items.splice(idx, 1);
     } else {
-      item.quantity = Number(quantity);
+      cart.items[idx].quantity = Number(quantity);
     }
 
     await cart.save();
-    res.json(cart.items);
+    res.json({ message: 'Cập nhật số lượng thành công' });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
+// DELETE /api/carts/items
 exports.removeFromCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { cartItemId, id } = req.body;
-    const targetId = Number(cartItemId || id);
+    const { cartItemId, id, productId, variantId, size } = req.body || {};
 
     const cart = await Cart.findOne({ userId });
     if (!cart) return res.status(404).json({ message: 'Giỏ hàng không tồn tại' });
 
-    cart.items = cart.items.filter(i => i.id !== targetId);
+    const beforeLen = cart.items.length;
+    if (cartItemId || id) {
+      const targetId = Number(cartItemId || id);
+      cart.items = cart.items.filter(i => Number(i.id) !== targetId);
+    }
+    if (cart.items.length === beforeLen && productId !== undefined) {
+      const normVar = variantId !== undefined && variantId !== null ? Number(variantId) : null;
+      cart.items = cart.items.filter(i => !(
+        Number(i.productId) === Number(productId) &&
+        (normVar !== null ? Number(i.variantId) === normVar : (!size || i.size === size))
+      ));
+    }
+
     await cart.save();
-    res.json(cart.items);
+    res.json({ message: 'Đã xóa khỏi giỏ hàng' });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
+// DELETE /api/carts
 exports.clearCart = async (req, res) => {
   try {
     const userId = req.user.id;

@@ -13,6 +13,7 @@ const userSchema = new mongoose.Schema({
   defaultAddress: { type: String, default: null },
   address: { type: String, default: null },
   newsletterOptin: { type: Boolean, default: false },
+  walletBalance: { type: Number, default: 0 },
   isActive: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now }
 }, { timestamps: true });

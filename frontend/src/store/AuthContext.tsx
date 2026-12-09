@@ -130,6 +130,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    api.post('/account/logout').catch(() => {});
     setUser(null);
     sessionStorage.removeItem('user');
     sessionStorage.removeItem('token');

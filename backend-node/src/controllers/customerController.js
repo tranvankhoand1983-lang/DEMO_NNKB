@@ -1,39 +1,164 @@
 const User = require('../models/User');
+const Order = require('../models/Order');
 
+const enrichUsers = async (users) => {
+  const orders = await Order.find({}, { userId: 1, orderStatus: 1, paymentStatus: 1, totalAmount: 1 });
+  const statsByUser = new Map();
+  for (const o of orders) {
+    if (!o.userId) continue;
+    const cur = statsByUser.get(o.userId) || { totalOrders: 0, totalSpent: 0 };
+    cur.totalOrders += 1;
+    const st = (o.orderStatus || '').toLowerCase();
+    const ps = (o.paymentStatus || '').toLowerCase();
+    if (st === 'hoàn tất' || ps === 'paid') {
+      cur.totalSpent += Number(o.totalAmount) || 0;
+    }
+    statsByUser.set(o.userId, cur);
+  }
+
+  return users.map(u => {
+    const st = statsByUser.get(u.id) || { totalOrders: 0, totalSpent: 0 };
+    return {
+      id: u.id,
+      fullName: u.fullName || u.name || '',
+      email: u.email,
+      phone: u.phone || null,
+      role: u.role,
+      isActive: u.isActive !== false,
+      createdAt: u.createdAt,
+      totalOrders: st.totalOrders,
+      totalSpent: st.totalSpent
+    };
+  });
+};
+
+// GET /api/customers & GET /api/customers/users
 exports.getCustomers = async (req, res) => {
   try {
-    const customers = await User.find().select('-password').sort({ createdAt: -1 });
-    res.json(customers);
+    const users = await User.find().select('-password').sort({ createdAt: -1 });
+    res.json(await enrichUsers(users));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// GET /api/customers/search?query=...
+exports.searchCustomers = async (req, res) => {
+  try {
+    const q = (req.query.query || '').trim();
+    if (!q) return exports.getCustomers(req, res);
+    const rx = { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    const users = await User.find({
+      $or: [{ fullName: rx }, { email: rx }, { phone: rx }]
+    }).select('-password').sort({ createdAt: -1 }).limit(50);
+    res.json(await enrichUsers(users));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// GET /api/customers/stats
+exports.getCustomerStats = async (req, res) => {
+  try {
+    const totalCustomers = await User.countDocuments();
+    const adminUsers = await User.countDocuments({ role: 'admin' });
+    const activeCustomers = await User.countDocuments({ isActive: { $ne: false } });
+    const since = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    const newCustomersThisMonth = await User.countDocuments({ createdAt: { $gte: since } });
+    res.json({
+      totalCustomers,
+      activeCustomers,
+      inactiveCustomers: totalCustomers - activeCustomers,
+      adminUsers,
+      customerUsers: totalCustomers - adminUsers,
+      newCustomersThisMonth
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// GET /api/customers/:id & GET /api/customers/users/:id
 exports.getCustomerById = async (req, res) => {
   try {
-    const customer = await User.findOne({ id: req.params.id }).select('-password');
-    if (!customer) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
-    res.json(customer);
+    const u = await User.findOne({ id: req.params.id }).select('-password');
+    if (!u) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+    res.json({
+      id: u.id,
+      fullName: u.fullName || u.name || '',
+      email: u.email,
+      phone: u.phone || null,
+      role: u.role,
+      isActive: u.isActive !== false,
+      createdAt: u.createdAt
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// PUT /api/customers/:id
 exports.updateCustomer = async (req, res) => {
   try {
-    const customer = await User.findOneAndUpdate({ id: req.params.id }, req.body, { new: true }).select('-password');
-    if (!customer) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
-    res.json(customer);
+    const { fullName, email, phone, role, isActive } = req.body;
+    const user = await User.findOne({ id: req.params.id });
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+
+    if (email && email.toLowerCase() !== user.email.toLowerCase()) {
+      const dup = await User.findOne({
+        email: { $regex: `^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+        id: { $ne: req.params.id }
+      });
+      if (dup) return res.status(400).json({ message: 'Email đã tồn tại' });
+      user.email = email;
+    }
+
+    if (fullName) { user.fullName = fullName; user.name = fullName; }
+    if (phone !== undefined) user.phone = phone;
+    if (role) user.role = role;
+    if (typeof isActive === 'boolean') user.isActive = isActive;
+
+    await user.save();
+    res.json({
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      phone: user.phone,
+      role: user.role,
+      isActive: user.isActive,
+      createdAt: user.createdAt
+    });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
+// PATCH /api/customers/:id/toggle-status
+exports.toggleStatus = async (req, res) => {
+  try {
+    const user = await User.findOne({ id: req.params.id });
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+    user.isActive = !user.isActive;
+    await user.save();
+    res.json({ isActive: user.isActive });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// DELETE /api/customers/:id
 exports.deleteCustomer = async (req, res) => {
   try {
-    const customer = await User.findOneAndDelete({ id: req.params.id });
-    if (!customer) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
-    res.json({ message: 'Xoá khách hàng thành công' });
+    const user = await User.findOne({ id: req.params.id });
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
+
+    const hasOrders = await Order.exists({ userId: req.params.id });
+    if (hasOrders) {
+      return res.status(400).json({ message: 'Không thể xóa khách hàng đã có đơn hàng' });
+    }
+
+    await User.deleteOne({ id: req.params.id });
+    res.status(204).send();
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

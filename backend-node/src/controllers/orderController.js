@@ -1,109 +1,453 @@
 const Order = require('../models/Order');
 const Cart = require('../models/Cart');
+const Product = require('../models/Product');
+const Promotion = require('../models/Promotion');
 
+// Helper: adjust variant stock (+delta restores, -delta deducts)
+const adjustVariantStock = async (items, sign) => {
+  for (const item of items) {
+    if (!item.variantId && !item.productId) continue;
+    const prod = item.variantId
+      ? await Product.findOne({ 'variants.id': Number(item.variantId) })
+      : await Product.findOne({ id: Number(item.productId) });
+    if (!prod) continue;
+
+    if (item.variantId) {
+      const v = prod.variants.find(vr => Number(vr.id) === Number(item.variantId));
+      if (v) {
+        v.stockQuantity = Math.max(0, (v.stockQuantity || 0) + sign * Number(item.quantity));
+        v.inStock = v.stockQuantity > 0;
+      }
+      prod.stockQuantity = prod.variants.reduce((s, vr) => s + (vr.stockQuantity || 0), 0);
+    } else {
+      prod.stockQuantity = Math.max(0, (prod.stockQuantity || 0) + sign * Number(item.quantity));
+    }
+    prod.inStock = prod.stockQuantity > 0;
+    await prod.save();
+  }
+};
+
+const User = require('../models/User');
+const PAYMENT_TIMEOUT_MS = 24 * 60 * 60 * 1000; // < 24 tiếng chờ thanh toán
+
+// Đồng bộ trạng thái & hạn thanh toán cho các đơn online chưa thanh toán, tự động hủy nếu quá 24h
+const syncAndExpireOrders = async () => {
+  const now = new Date();
+  const pendingOnline = await Order.find({
+    paymentStatus: { $nin: ['Paid', 'paid', 'Refunded', 'refunded', 'Failed', 'failed'] },
+    orderStatus: { $in: ['Chờ thanh toán', 'Chờ xác nhận', 'Pending', 'pending'] }
+  });
+
+  for (const ord of pendingOnline) {
+    let changed = false;
+    const isOnline = (ord.paymentMethod || 'payos').toLowerCase() !== 'cod';
+    if (isOnline && ord.orderStatus !== 'Chờ thanh toán') {
+      ord.orderStatus = 'Chờ thanh toán';
+      ord.status = 'Chờ thanh toán';
+      changed = true;
+    }
+    if (isOnline && !ord.paymentExpiresAt) {
+      const baseTime = ord.createdAt ? new Date(ord.createdAt).getTime() : now.getTime();
+      ord.paymentExpiresAt = new Date(baseTime + PAYMENT_TIMEOUT_MS);
+      changed = true;
+    }
+    if (ord.paymentExpiresAt && ord.paymentExpiresAt <= now) {
+      await adjustVariantStock(ord.items || [], +1);
+      ord.orderStatus = 'Hủy';
+      ord.status = 'Hủy';
+      ord.paymentStatus = 'Failed';
+      changed = true;
+    }
+    if (changed) await ord.save();
+  }
+};
+exports.expireOverdueOrders = syncAndExpireOrders;
+
+// Hoàn tiền về tài khoản khách hàng khi hủy đơn đã thanh toán
+const refundPaidOrderToUser = async (order) => {
+  if ((order.paymentStatus || '').toLowerCase() !== 'paid') return 0;
+  const amount = Number(order.totalAmount || order.total || 0);
+  if (amount > 0 && order.userId && order.userId !== 'guest') {
+    await User.findOneAndUpdate(
+      { id: order.userId },
+      { $inc: { walletBalance: amount } }
+    );
+  }
+  order.paymentStatus = 'Refunded';
+  order.refundAmount = amount;
+  order.refundedAt = new Date();
+  return amount;
+};
+
+// GET /api/orders (Admin)
 exports.getAllOrders = async (req, res) => {
   try {
-    const orders = await Order.find().sort({ createdAt: -1 });
-    res.json(orders);
+    await syncAndExpireOrders();
+    const { search } = req.query;
+    let query = {};
+    if (search && typeof search === 'string' && search.trim()) {
+      const s = search.trim();
+      const rx = { $regex: s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+      query.$or = [
+        { id: rx },
+        { firstName: rx },
+        { lastName: rx },
+        { recipientName: rx },
+        { email: rx },
+        { phone: rx }
+      ];
+    }
+    const orders = await Order.find(query).sort({ createdAt: -1 });
+    res.json(orders.map(o => ({
+      id: o.id,
+      firstName: o.firstName || '',
+      lastName: o.lastName || '',
+      email: o.email || '',
+      phone: o.phone || '',
+      totalAmount: o.totalAmount,
+      orderStatus: o.orderStatus || o.status,
+      paymentStatus: o.paymentStatus,
+      createdAt: o.createdAt,
+      items: o.items || []
+    })));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// GET /api/orders/my-orders
 exports.getMyOrders = async (req, res) => {
   try {
+    await syncAndExpireOrders();
     const orders = await Order.find({ userId: req.user.id }).sort({ createdAt: -1 });
-    res.json(orders);
+    const prodIds = [...new Set(orders.flatMap(o => (o.items || []).map(i => Number(i.productId)).filter(Boolean)))];
+    const products = prodIds.length ? await Product.find({ id: { $in: prodIds } }) : [];
+    const prodMap = new Map(products.map(p => [Number(p.id), p]));
+
+    const result = orders.map(o => {
+      const isPaid = (o.paymentStatus || '').toLowerCase() === 'paid';
+      return {
+        id: o.id,
+        totalAmount: o.totalAmount,
+        orderStatus: o.orderStatus || o.status,
+        paymentStatus: o.paymentStatus,
+        paymentMethod: o.paymentMethod,
+        shippingMethod: o.shippingMethod,
+        createdAt: o.createdAt,
+        paidAt: isPaid ? (o.paidAt || o.paymentDate || null) : null,
+        paymentExpiresAt: o.paymentExpiresAt || null,
+        recipientName: o.recipientName || `${o.firstName || ''} ${o.lastName || ''}`.trim(),
+        email: o.email || '',
+        phone: o.phone || '',
+        address: o.address || '',
+        company: o.company || '',
+        apartment: o.apartment || '',
+        city: o.city || '',
+        country: o.country || '',
+        postalCode: o.postalCode || '',
+        items: (o.items || []).map(i => {
+          const p = prodMap.get(Number(i.productId));
+          return {
+            productName: p?.name || i.product?.name || 'Sản phẩm',
+            productImage: (p?.images && p.images[0]) || (i.product?.images && i.product.images[0]) || '',
+            quantity: i.quantity,
+            size: i.size,
+            price: i.priceAtPurchase ?? p?.price ?? i.product?.price ?? 0
+          };
+        })
+      };
+    });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// GET /api/orders/:id (Owner or Admin — IDOR protection)
 exports.getOrderDetails = async (req, res) => {
   try {
+    await syncAndExpireOrders();
     const order = await Order.findOne({ id: req.params.id });
     if (!order) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
+    if (req.user.role !== 'admin' && order.userId !== req.user.id) {
+      return res.status(403).json({ message: 'Bạn không có quyền xem đơn hàng này' });
+    }
     res.json(order);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// POST /api/orders/place-order (Tính giá độc lập tại server, trừ tồn kho, áp mã giảm giá)
 exports.placeOrder = async (req, res) => {
   try {
-    const userId = req.user.id;
-    const { 
-      shipping, items, total, totalAmount, paymentMethod, shippingMethod, 
-      discountCode, discountAmount, recipientName, phone, email, address, city 
-    } = req.body;
+    const userId = req.user ? req.user.id : null;
+    const dto = req.body || {};
+    const rawItems = Array.isArray(dto.items) ? dto.items : [];
+    if (rawItems.length === 0) {
+      return res.status(400).json({ message: 'Đơn hàng phải có ít nhất 1 sản phẩm.' });
+    }
 
-    const orderId = 'ORD-' + Date.now().toString().slice(-8);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const datePart = `${String(now.getFullYear()).slice(-2)}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+    const orderId = `ORD-${datePart}${Math.floor(1000 + Math.random() * 9000)}`;
 
-    const shipInfo = shipping || {};
-    const orderDoc = {
-      id: orderId,
-      userId: userId,
-      recipientName: recipientName || `${shipInfo.firstName || ''} ${shipInfo.lastName || ''}`.trim() || req.user.fullName,
-      firstName: shipInfo.firstName || '',
-      lastName: shipInfo.lastName || '',
-      email: email || shipInfo.email || req.user.email,
-      phone: phone || shipInfo.phone || req.user.phone || '0900000000',
-      company: shipInfo.company || '',
-      address: address || shipInfo.address || 'N/A',
-      apartment: shipInfo.apartment || '',
-      city: city || shipInfo.city || 'Hà Nội',
-      country: shipInfo.country || 'Vietnam',
-      postalCode: shipInfo.postalCode || '',
-      shippingMethod: shippingMethod || 'free',
-      shippingFee: 0,
-      paymentMethod: paymentMethod || 'vietqr',
-      paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'pending',
-      orderStatus: 'pending',
-      status: 'pending',
-      discountCode: discountCode || null,
-      discountAmount: Number(discountAmount) || 0,
-      total: Number(total || totalAmount) || 0,
-      totalAmount: Number(total || totalAmount) || 0,
-      items: (items || []).map((it, idx) => ({
+    const ship = dto.shipping || {};
+    const fullRecipient = (dto.recipientName || `${ship.firstName || ''} ${ship.lastName || ''}`.trim() || (req.user ? req.user.fullName : 'Khách hàng')).trim();
+    const parts = fullRecipient.split(/\s+/);
+    let firstName = fullRecipient;
+    let lastName = '';
+    if (parts.length > 1) {
+      lastName = parts.pop();
+      firstName = parts.join(' ');
+    }
+
+    let subtotal = 0;
+    const orderItems = [];
+    const orderedVariantIds = [];
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const it = rawItems[idx];
+      const qty = Math.max(1, Number(it.quantity) || 1);
+      const variantId = Number(it.productVariantId || it.variantId || 0);
+      const productId = Number(it.productId || it.product?.id || 0);
+
+      let prod = null;
+      let variant = null;
+      if (variantId > 0) {
+        prod = await Product.findOne({ 'variants.id': variantId });
+        if (prod) variant = prod.variants.find(v => Number(v.id) === variantId);
+      }
+      if (!prod && productId > 0) {
+        prod = await Product.findOne({ id: productId });
+        if (prod && prod.variants && prod.variants.length > 0) {
+          variant = prod.variants[0];
+        }
+      }
+
+      if (!prod) {
+        return res.status(400).send(`Sản phẩm (Variant ID: ${variantId}) không tồn tại.`);
+      }
+
+      const availableStock = variant ? (variant.stockQuantity || 0) : (prod.stockQuantity || 0);
+      if (availableStock < qty) {
+        return res.status(400).send(`Sản phẩm ${prod.name}${variant ? ` (Size: ${variant.size})` : ''} không đủ tồn kho.`);
+      }
+
+      const unitPrice = (variant && variant.price > 0) ? variant.price : prod.price;
+      subtotal += unitPrice * qty;
+
+      if (variant) {
+        variant.stockQuantity -= qty;
+        variant.inStock = variant.stockQuantity > 0;
+        prod.stockQuantity = prod.variants.reduce((s, v) => s + (v.stockQuantity || 0), 0);
+        orderedVariantIds.push(Number(variant.id));
+      } else {
+        prod.stockQuantity = Math.max(0, (prod.stockQuantity || 0) - qty);
+      }
+      prod.inStock = prod.stockQuantity > 0;
+      await prod.save();
+
+      orderItems.push({
         id: idx + 1,
-        orderId: orderId,
-        productId: it.productId || it.product?.id,
-        variantId: it.variantId || null,
-        quantity: it.quantity || 1,
-        size: it.size || null,
-        priceAtPurchase: it.priceAtPurchase || it.product?.price || 0,
-        product: it.product || null
-      }))
-    };
+        orderId,
+        productId: prod.id,
+        variantId: variant ? variant.id : null,
+        quantity: qty,
+        size: variant ? variant.size : (it.size || null),
+        priceAtPurchase: unitPrice,
+        product: {
+          id: prod.id,
+          name: prod.name,
+          price: unitPrice,
+          images: prod.images || []
+        }
+      });
+    }
 
-    const newOrder = await Order.create(orderDoc);
+    // Shipping fee calculated server-side (miễn phí chỉ áp dụng cho đơn từ 200.000đ trở lên)
+    const FREE_SHIPPING_THRESHOLD = 200000;
+    const shipMethod = (dto.shippingMethod || 'standard').toLowerCase();
+    let shippingFee = 30000;
+    if (shipMethod.includes('express')) shippingFee = 60000;
+    else if (shipMethod === 'standard') shippingFee = 30000;
+    else if (shipMethod === 'free') shippingFee = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 30000;
 
-    // Clear user cart after placing order
-    await Cart.findOneAndUpdate({ userId }, { items: [] });
+    // Discount calculated server-side
+    let discountAmount = 0;
+    if (dto.discountCode && typeof dto.discountCode === 'string' && dto.discountCode.trim()) {
+      const code = dto.discountCode.trim();
+      const promo = await Promotion.findOne({
+        code: { $regex: `^${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+        isActive: true
+      });
+      if (promo) {
+        let disc = subtotal * (promo.discount / 100);
+        if (promo.maxDiscountAmount && disc > promo.maxDiscountAmount) {
+          disc = promo.maxDiscountAmount;
+        }
+        discountAmount = Math.round(disc);
+        promo.usedCount = (promo.usedCount || 0) + 1;
+        await promo.save();
+      }
+    }
 
-    res.status(201).json({
-      success: true,
-      message: 'Đặt hàng thành công',
-      orderId: newOrder.id,
-      order: newOrder
+    const totalAmount = Math.max(0, subtotal + shippingFee - discountAmount);
+
+    const payMethod = (dto.paymentMethod || 'payos').toLowerCase();
+    const isOnlinePayment = payMethod !== 'cod';
+    const initialStatus = isOnlinePayment ? 'Chờ thanh toán' : 'Chờ xác nhận';
+
+    const newOrder = await Order.create({
+      id: orderId,
+      userId: userId || 'guest',
+      date: now.toISOString(),
+      createdAt: now,
+      paymentExpiresAt: isOnlinePayment ? new Date(now.getTime() + PAYMENT_TIMEOUT_MS) : null,
+      recipientName: fullRecipient,
+      firstName,
+      lastName,
+      email: dto.email || ship.email || (req.user ? req.user.email : ''),
+      phone: dto.phone || ship.phone || (req.user ? req.user.phone : '') || '',
+      company: dto.company || ship.company || '',
+      address: dto.address || ship.address || '',
+      apartment: dto.apartment || ship.apartment || '',
+      city: dto.city || ship.city || '',
+      country: dto.country || ship.country || 'Vietnam',
+      postalCode: dto.postalCode || ship.postalCode || '',
+      shippingMethod: dto.shippingMethod || 'free',
+      shippingFee,
+      paymentMethod: dto.paymentMethod || 'payos',
+      paymentStatus: 'Pending',
+      orderStatus: initialStatus,
+      status: initialStatus,
+      discountCode: dto.discountCode || null,
+      discountAmount,
+      total: totalAmount,
+      totalAmount,
+      items: orderItems
     });
+
+    // Remove ordered items from user's cart
+    if (userId && orderedVariantIds.length > 0) {
+      const cart = await Cart.findOne({ userId });
+      if (cart) {
+        cart.items = cart.items.filter(ci => !orderedVariantIds.includes(Number(ci.variantId)));
+        await cart.save();
+      }
+    }
+
+    res.status(200).json({ orderId: newOrder.id, total: newOrder.totalAmount });
+  } catch (err) {
+    res.status(500).send('Lỗi máy chủ khi xử lý đơn hàng: ' + err.message);
+  }
+};
+
+// PATCH /api/orders/:id/status (Admin) & PUT /api/orders/:id
+exports.updateOrderStatus = async (req, res) => {
+  try {
+    const newStatus = req.body.status || req.body.orderStatus;
+    const allowedStatuses = ['Chờ thanh toán', 'Chờ xác nhận', 'Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất', 'Hủy'];
+    if (!allowedStatuses.includes(newStatus)) {
+      return res.status(400).json({ message: 'Trạng thái không hợp lệ: ' + newStatus });
+    }
+
+    const order = await Order.findOne({ id: req.params.id });
+    if (!order) return res.status(404).json({ message: 'Đơn hàng không tồn tại' });
+
+    const prevStatus = order.orderStatus || order.status;
+    if (newStatus === 'Hủy' && prevStatus !== 'Hủy') {
+      await adjustVariantStock(order.items || [], +1);
+    } else if (newStatus !== 'Hủy' && prevStatus === 'Hủy') {
+      await adjustVariantStock(order.items || [], -1);
+    }
+
+    if (['Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất'].includes(newStatus)) {
+      if (order.paymentStatus !== 'Paid') {
+        order.paymentStatus = 'Paid';
+        order.paidAt = new Date();
+        order.paymentDate = order.paidAt;
+      }
+    } else if (newStatus === 'Hủy') {
+      if ((order.paymentStatus || '').toLowerCase() === 'paid') {
+        await refundPaidOrderToUser(order);
+      } else {
+        order.paymentStatus = 'Failed';
+      }
+    } else if (newStatus === 'Chờ xác nhận' || newStatus === 'Chờ thanh toán') {
+      order.paymentStatus = 'Pending';
+    }
+
+    order.orderStatus = newStatus;
+    order.status = newStatus;
+    await order.save();
+
+    res.json({ message: 'Cập nhật trạng thái thành công', status: order.orderStatus, paymentStatus: order.paymentStatus });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
-exports.updateOrderStatus = async (req, res) => {
+// PATCH /api/orders/:id/receive (Customer)
+exports.markOrderAsReceived = async (req, res) => {
   try {
-    const { status, orderStatus } = req.body;
-    const newStatus = status || orderStatus;
-    const order = await Order.findOneAndUpdate(
-      { id: req.params.id }, 
-      { status: newStatus, orderStatus: newStatus },
-      { new: true }
-    );
-    if (!order) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
-    res.json(order);
+    const order = await Order.findOne({ id: req.params.id });
+    if (!order) return res.status(404).json({ message: 'Đơn hàng không tồn tại' });
+    if (order.userId !== req.user.id) return res.status(403).json({ message: 'Không có quyền thao tác' });
+    if (order.orderStatus !== 'Chờ giao hàng') {
+      return res.status(400).json({ message: 'Chỉ có thể xác nhận nhận hàng khi đơn đang được giao' });
+    }
+
+    order.orderStatus = 'Hoàn tất';
+    order.status = 'Hoàn tất';
+    if (order.paymentStatus !== 'Paid') {
+      order.paymentStatus = 'Paid';
+      order.paidAt = new Date();
+      order.paymentDate = order.paidAt;
+    }
+    await order.save();
+    res.json({ message: 'Cập nhật trạng thái thành công', status: order.orderStatus, paymentStatus: order.paymentStatus });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// PATCH /api/orders/:id/cancel (Customer)
+exports.cancelOrder = async (req, res) => {
+  try {
+    const order = await Order.findOne({ id: req.params.id });
+    if (!order) return res.status(404).json({ message: 'Đơn hàng không tồn tại' });
+    if (order.userId !== req.user.id) return res.status(403).json({ message: 'Không có quyền thao tác' });
+    if (order.orderStatus === 'Hủy') {
+      return res.status(400).json({ message: 'Đơn hàng đã ở trạng thái hủy' });
+    }
+    if (order.orderStatus === 'Hoàn tất') {
+      return res.status(400).json({ message: 'Không thể hủy đơn đã hoàn tất' });
+    }
+
+    await adjustVariantStock(order.items || [], +1);
+
+    let refunded = 0;
+    if ((order.paymentStatus || '').toLowerCase() === 'paid') {
+      refunded = await refundPaidOrderToUser(order);
+    } else {
+      order.paymentStatus = 'Failed';
+    }
+
+    order.orderStatus = 'Hủy';
+    order.status = 'Hủy';
+    await order.save();
+
+    res.json({
+      message: refunded > 0
+        ? `Đã hủy đơn hàng và hoàn lại ${refunded.toLocaleString('vi-VN')}₫ vào tài khoản của bạn.`
+        : 'Đã hủy đơn hàng',
+      status: order.orderStatus,
+      paymentStatus: order.paymentStatus,
+      refundAmount: refunded
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };
