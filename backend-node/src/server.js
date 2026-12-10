@@ -11,7 +11,8 @@ const {
   preventNoSqlInjection,
   authLimiter,
   apiLimiter,
-  sanitizeXSS
+  sanitizeXSS,
+  auditAdminActions
 } = require('./middlewares/securityMiddleware');
 
 // Import Routes
@@ -33,6 +34,7 @@ const serviceRoutes = require('./routes/serviceRoutes');
 const supplierRoutes = require('./routes/supplierRoutes');
 const statisticsRoutes = require('./routes/statisticsRoutes');
 const chatRoutes = require('./routes/chatRoutes');
+const securityRoutes = require('./routes/securityRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5278;
@@ -43,9 +45,14 @@ app.set('trust proxy', 1);
 // Connect to MongoDB
 connectDB();
 
-// 1. Tầng Tiêu đề Bảo mật HTTP (Helmet)
+// 1. Tầng Tiêu đề Bảo mật HTTP (Helmet + HSTS)
 app.use(helmet({
-  crossOriginResourcePolicy: { policy: "cross-origin" }
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  strictTransportSecurity: {
+    maxAge: 31536000,
+    includeSubDomains: true,
+    preload: true
+  }
 }));
 
 // 2. Tầng Kiểm soát Nguồn gốc truy cập (CORS)
@@ -80,9 +87,10 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 app.use(morgan('dev'));
 
-// 4. Tầng Triệt tiêu Lỗ hổng NoSQL Injection & XSS
+// 4. Tầng Triệt tiêu Lỗ hổng NoSQL Injection, XSS & Audit Log quản trị
 app.use(preventNoSqlInjection);
 app.use(sanitizeXSS);
+app.use(auditAdminActions);
 
 // 5. Tầng Giới hạn Tần suất (Rate Limiter) chống DDoS & Brute-force
 app.use('/api/', apiLimiter);
@@ -130,12 +138,29 @@ app.use('/api/services', serviceRoutes);
 app.use('/api/suppliers', supplierRoutes);
 app.use('/api/statistics', statisticsRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/security', securityRoutes);
 
 // Start Server
 const { expireOverdueOrders } = require('./controllers/orderController');
+const { createBackup, listBackups } = require('./utils/backupService');
 setInterval(() => {
   expireOverdueOrders().catch(err => console.error('Auto-expire orders error:', err.message));
 }, 30000);
+
+// Tự động sao lưu định kỳ mỗi 24 tiếng (giữ bản sao lưu ngoại tuyến an toàn)
+setInterval(() => {
+  createBackup('scheduled_daily')
+    .then(info => console.log(`[Auto-Backup] Đã sao lưu ${info.fileName} (${info.totalDocuments} docs)`))
+    .catch(err => console.error('Auto-backup error:', err.message));
+}, 24 * 60 * 60 * 1000);
+
+setTimeout(() => {
+  if (listBackups().length === 0) {
+    createBackup('startup_initial')
+      .then(info => console.log(`[Initial Backup] Đã tạo bản sao lưu đầu tiên: ${info.fileName}`))
+      .catch(() => {});
+  }
+}, 8000);
 
 app.listen(PORT, () => {
   console.log(`=======================================================`);

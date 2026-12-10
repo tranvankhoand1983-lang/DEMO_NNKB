@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
-const { verifyPayOSSignature } = require('../middlewares/securityMiddleware');
+const { verifyPayOSSignature, recordSecurityEvent } = require('../middlewares/securityMiddleware');
 
 const restoreOrderStock = async (items) => {
   for (const item of (items || [])) {
@@ -123,6 +123,15 @@ exports.handleWebhook = async (req, res) => {
       const isValid = verifyPayOSSignature(data, checksumKey, signature);
       if (!isValid) {
         console.warn('[SECURITY ALERT] Chữ ký HMAC-SHA256 webhook PayOS không hợp lệ!');
+        recordSecurityEvent({
+          eventType: 'INVALID_PAYOS_SIGNATURE',
+          severity: 'critical',
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/payos/webhook',
+          statusCode: 401,
+          message: 'Chặn Webhook PayOS giả mạo (sai chữ ký HMAC-SHA256)'
+        });
         return res.status(401).json({ success: false, message: 'Invalid HMAC-SHA256 signature' });
       }
     }

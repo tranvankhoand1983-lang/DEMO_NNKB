@@ -2,6 +2,8 @@ const User = require('../models/User');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const { verifyTotp } = require('../utils/totp');
+const { recordSecurityEvent } = require('../middlewares/securityMiddleware');
 
 // Cookie bảo mật chứa JWT (tự động bật cờ Secure khi truy cập qua HTTPS / Cloudflare Tunnel)
 const cookieOptions = (req) => {
@@ -96,18 +98,81 @@ exports.login = async (req, res) => {
   try {
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body.password === 'string' ? req.body.password : '';
+    const otpCode = typeof req.body.otpCode === 'string' ? req.body.otpCode.trim() : '';
 
     const user = email ? await findByEmailInsensitive(email) : null;
     if (!user || !user.password) {
+      recordSecurityEvent({
+        eventType: 'LOGIN_FAILED',
+        severity: 'warning',
+        actorEmail: email || null,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/account/login',
+        statusCode: 401,
+        message: `Đăng nhập thất bại: không tìm thấy tài khoản (${email})`
+      });
       return res.status(401).send('Email hoặc mật khẩu không chính xác.');
     }
 
     const ok = await verifyPassword(password, user.password);
-    if (!ok) return res.status(401).send('Email hoặc mật khẩu không chính xác.');
+    if (!ok) {
+      recordSecurityEvent({
+        eventType: 'LOGIN_FAILED',
+        severity: user.role === 'admin' ? 'critical' : 'warning',
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/account/login',
+        statusCode: 401,
+        message: `Sai mật khẩu đăng nhập tài khoản ${user.email}`
+      });
+      return res.status(401).send('Email hoặc mật khẩu không chính xác.');
+    }
 
     if (!user.isActive) {
       return res.status(401).send('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.');
     }
+
+    // Xác thực 2 yếu tố (TOTP 2FA) nếu tài khoản đã bật
+    if (user.twoFactorEnabled && user.twoFactorSecret) {
+      if (!otpCode) {
+        return res.status(200).json({
+          requires2FA: true,
+          message: 'Vui lòng nhập mã xác thực 2FA (6 chữ số) từ ứng dụng Authenticator.'
+        });
+      }
+      if (!verifyTotp(user.twoFactorSecret, otpCode)) {
+        recordSecurityEvent({
+          eventType: 'LOGIN_FAILED',
+          severity: 'critical',
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/account/login',
+          statusCode: 401,
+          message: `Nhập sai mã 2FA (OTP) cho tài khoản ${user.email}`
+        });
+        return res.status(401).json({ message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' });
+      }
+    }
+
+    recordSecurityEvent({
+      eventType: 'LOGIN_SUCCESS',
+      severity: 'info',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      ip: req.ip,
+      method: 'POST',
+      path: '/api/account/login',
+      statusCode: 200,
+      message: `Đăng nhập thành công (${user.role})`
+    });
 
     return sendAuth(req, res, user, { avatar: user.avatar });
   } catch (err) {

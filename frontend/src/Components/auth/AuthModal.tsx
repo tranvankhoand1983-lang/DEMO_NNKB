@@ -17,10 +17,14 @@ const AuthModal: React.FC = () => {
   const [error, setError] = useState('');
   const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
+  const [requires2FA, setRequires2FA] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
 
   const handleClose = () => {
     closeAuth();
     setIsForgotPassword(false);
+    setRequires2FA(false);
+    setOtpCode('');
     setError('');
     setSuccessMessage('');
   };
@@ -69,10 +73,15 @@ const AuthModal: React.FC = () => {
     setIsLoading(true);
     try {
       if (authTab === 'login') {
-        const ok = await login(email, password);
-        if (!ok) {
-          setError('Email hoặc mật khẩu không đúng');
+        const res = await login(email, password, requires2FA ? otpCode : undefined);
+        if (res === '2fa') {
+          setRequires2FA(true);
+          setError('');
+        } else if (!res) {
+          setError(requires2FA ? 'Mã xác thực 2FA không đúng hoặc đã hết hạn' : 'Email hoặc mật khẩu không đúng');
         } else {
+          setRequires2FA(false);
+          setOtpCode('');
           // Check if admin and redirect
           if (email === 'admin@velmora.com') {
             navigate('/admin');
@@ -199,6 +208,23 @@ const AuthModal: React.FC = () => {
 
             {/* Form */}
             <form className="auth-modal__form" onSubmit={handleSubmit}>
+              {authTab === 'login' && requires2FA && (
+                <div className="form-group">
+                  <label htmlFor="auth-otp">Mã xác thực 2FA (6 chữ số từ Authenticator)</label>
+                  <input
+                    id="auth-otp"
+                    type="text"
+                    maxLength={6}
+                    className="form-control"
+                    placeholder="Nhập 6 chữ số OTP"
+                    value={otpCode}
+                    onChange={e => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                    required
+                    autoFocus
+                  />
+                </div>
+              )}
+
               {authTab === 'register' && (
                 <div className="form-group">
                   <label htmlFor="auth-name">Họ và tên</label>
@@ -260,6 +286,23 @@ const AuthModal: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {authTab === 'login' && requires2FA && (
+                <div className="form-group">
+                  <label htmlFor="auth-otp">Mã xác thực 2FA (6 chữ số từ Authenticator)</label>
+                  <input
+                    id="auth-otp"
+                    type="text"
+                    maxLength={6}
+                    className="form-control"
+                    placeholder="Nhập 6 chữ số OTP"
+                    value={otpCode}
+                    onChange={e => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                    required
+                    autoFocus
+                  />
+                </div>
+              )}
 
               {authTab === 'register' && (
                 <div className="form-group">

@@ -10,7 +10,7 @@ interface AuthContextType {
   authTab: 'login' | 'register';
   openAuth: (tab?: 'login' | 'register') => void;
   closeAuth: () => void;
-  login: (email: string, password: string) => Promise<boolean>;
+  login: (email: string, password: string, otpCode?: string) => Promise<boolean | '2fa'>;
   loginWithGoogle: (token: string) => Promise<boolean>;
   register: (name: string, email: string, password: string) => Promise<boolean>;
   updateUser: (data: Partial<Pick<User, 'name' | 'email'>>) => void;
@@ -33,7 +33,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
   const closeAuth = () => setIsAuthOpen(false);
 
-  const login = async (email: string, password: string): Promise<boolean> => {
+  const login = async (email: string, password: string, otpCode?: string): Promise<boolean | '2fa'> => {
     const validation = authValidator.validateLogin(email, password);
     if (!validation.success) {
       console.error(validation.message);
@@ -41,7 +41,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const response = await api.post('/account/login', { email, password });
+      const response = await api.post('/account/login', otpCode ? { email, password, otpCode } : { email, password });
+      if (response.data?.requires2FA) {
+        return '2fa';
+      }
       const { token, user: userData } = response.data;
       
       const userName = userData.name || userData.fullName || 'User';

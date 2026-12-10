@@ -1,8 +1,27 @@
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
+const SecurityLog = require('../models/SecurityLog');
+
+// Helper ghi log sự kiện bảo mật & audit không chặn luồng chính
+const recordSecurityEvent = (entry) => {
+  try {
+    SecurityLog.create({
+      eventType: entry.eventType || 'SECURITY_EVENT',
+      severity: entry.severity || 'info',
+      actorId: entry.actorId || null,
+      actorEmail: entry.actorEmail || null,
+      actorRole: entry.actorRole || null,
+      ip: entry.ip || '',
+      method: entry.method || '',
+      path: entry.path || '',
+      statusCode: entry.statusCode || 200,
+      message: entry.message || '',
+      metadata: entry.metadata || null
+    }).catch(() => {});
+  } catch {}
+};
 
 // 1. Chống NoSQL Injection chuyên sâu
-// Hàm đệ quy kiểm tra các toán tử nguy hiểm như $gt, $ne, $where, $regex, $or...
 const hasPoisonKey = (obj) => {
   if (!obj || typeof obj !== 'object') return false;
   if (Array.isArray(obj)) return obj.some(hasPoisonKey);
@@ -20,6 +39,15 @@ const hasPoisonKey = (obj) => {
 const preventNoSqlInjection = (req, res, next) => {
   if (hasPoisonKey(req.body) || hasPoisonKey(req.query) || hasPoisonKey(req.params)) {
     console.warn(`[SECURITY ALERT] Phát hiện hành vi NoSQL Injection từ IP: ${req.ip}`);
+    recordSecurityEvent({
+      eventType: 'NOSQL_INJECTION',
+      severity: 'critical',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 400,
+      message: 'Chặn yêu cầu chứa toán tử NoSQL Injection ($, .)'
+    });
     return res.status(400).json({
       status: 'error',
       message: 'Cảnh báo an toàn: Phát hiện cấu trúc truy vấn hoặc toán tử NoSQL độc hại!'
@@ -30,13 +58,24 @@ const preventNoSqlInjection = (req, res, next) => {
 
 // 2. Chống Brute-force dò mật khẩu vào API đăng nhập / đăng ký
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 phút
-  max: 10, // Tối đa 10 lần thử từ 1 IP
+  windowMs: 15 * 60 * 1000,
+  max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  message: {
-    status: 'error',
-    message: 'Quá nhiều lần thử xác thực không thành công từ IP này. Vui lòng thử lại sau 15 phút!'
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn số lần đăng nhập/đăng ký (chống Brute-force)'
+    });
+    return res.status(429).json({
+      status: 'error',
+      message: 'Quá nhiều lần thử xác thực không thành công từ IP này. Vui lòng thử lại sau 15 phút!'
+    });
   }
 });
 
@@ -46,13 +85,24 @@ const apiLimiter = rateLimit({
   max: 500,
   standardHeaders: true,
   legacyHeaders: false,
-  message: {
-    status: 'error',
-    message: 'Hệ thống đang quá tải yêu cầu từ địa chỉ mạng của bạn. Vui lòng thử lại sau ít phút!'
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn tần suất API chung (chống DDoS/Spam)'
+    });
+    return res.status(429).json({
+      status: 'error',
+      message: 'Hệ thống đang quá tải yêu cầu từ địa chỉ mạng của bạn. Vui lòng thử lại sau ít phút!'
+    });
   }
 });
 
-// 3. Bộ lọc chống XSS đệ quy sâu (deepSanitize): loại bỏ <script>, event handlers on*=, javascript:
+// 3. Bộ lọc chống XSS đệ quy sâu (deepSanitize)
 const sanitizeString = (str) => {
   if (typeof str !== 'string') return str;
   return str
@@ -62,13 +112,17 @@ const sanitizeString = (str) => {
     .replace(/javascript\s*:/gi, '');
 };
 
-const deepSanitize = (value) => {
-  if (typeof value === 'string') return sanitizeString(value);
-  if (Array.isArray(value)) return value.map(deepSanitize);
+const deepSanitize = (value, tracker) => {
+  if (typeof value === 'string') {
+    const cleaned = sanitizeString(value);
+    if (cleaned !== value && tracker) tracker.detected = true;
+    return cleaned;
+  }
+  if (Array.isArray(value)) return value.map((v) => deepSanitize(v, tracker));
   if (value && typeof value === 'object') {
     const out = {};
     for (const key of Object.keys(value)) {
-      out[key] = deepSanitize(value[key]);
+      out[key] = deepSanitize(value[key], tracker);
     }
     return out;
   }
@@ -76,16 +130,51 @@ const deepSanitize = (value) => {
 };
 
 const sanitizeXSS = (req, res, next) => {
+  const tracker = { detected: false };
   if (req.body && typeof req.body === 'object') {
-    req.body = deepSanitize(req.body);
+    req.body = deepSanitize(req.body, tracker);
   }
   if (req.query && typeof req.query === 'object') {
-    req.query = deepSanitize(req.query);
+    req.query = deepSanitize(req.query, tracker);
+  }
+  if (tracker.detected) {
+    recordSecurityEvent({
+      eventType: 'XSS_ATTEMPT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 200,
+      message: 'Phát hiện và đã làm sạch chuỗi nghi ngờ XSS trong dữ liệu gửi lên'
+    });
   }
   next();
 };
 
-// 4. Xác thực chữ ký số HMAC-SHA256 cho thanh toán PayOS VietQR (dùng timingSafeEqual chống timing attack)
+// 4. Ghi Audit Log tự động cho mọi thao tác thay đổi dữ liệu của quản trị viên / nhân viên
+const auditAdminActions = (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  res.on('finish', () => {
+    if (req.user && ['admin', 'staff'].includes((req.user.role || '').toLowerCase())) {
+      if (req.originalUrl.startsWith('/api/security/logs')) return;
+      recordSecurityEvent({
+        eventType: 'ADMIN_ACTION',
+        severity: res.statusCode >= 400 ? 'warning' : 'info',
+        actorId: req.user.id,
+        actorEmail: req.user.email,
+        actorRole: req.user.role,
+        ip: req.ip,
+        method: req.method,
+        path: req.originalUrl,
+        statusCode: res.statusCode,
+        message: `${req.user.role.toUpperCase()} thực hiện ${req.method} ${req.originalUrl} (HTTP ${res.statusCode})`
+      });
+    }
+  });
+  next();
+};
+
+// 5. Xác thực chữ ký số HMAC-SHA256 cho thanh toán PayOS VietQR
 const verifyPayOSSignature = (data, checksumKey, signature) => {
   try {
     if (!data || !checksumKey || !signature) return false;
@@ -101,11 +190,13 @@ const verifyPayOSSignature = (data, checksumKey, signature) => {
 };
 
 module.exports = {
+  recordSecurityEvent,
   hasPoisonKey,
   deepSanitize,
   preventNoSqlInjection,
   authLimiter,
   apiLimiter,
   sanitizeXSS,
+  auditAdminActions,
   verifyPayOSSignature
 };
