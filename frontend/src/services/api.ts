@@ -1,7 +1,15 @@
 import axios from 'axios';
 
+const baseURL =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? 'http://localhost:5278/api' : '');
+
+if (!baseURL && import.meta.env.PROD) {
+  console.error('[CONFIG ERROR] VITE_API_URL is not configured for production build.');
+}
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5278/api',
+  baseURL,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',

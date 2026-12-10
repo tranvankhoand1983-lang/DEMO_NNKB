@@ -1,7 +1,13 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
-const getSecret = () => process.env.JWT_SECRET || 'velmora_super_secure_jwt_secret_key_2026_epu';
+const getSecret = () => {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+  return secret;
+};
 
 const extractToken = (req) => {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {

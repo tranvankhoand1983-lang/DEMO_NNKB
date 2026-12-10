@@ -3,17 +3,23 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
-// Cookie bảo mật chứa JWT (HttpOnly + SameSite, Secure khi chạy HTTPS/production)
-const cookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true',
-  sameSite: 'lax',
-  maxAge: 7 * 24 * 3600 * 1000,
-  path: '/'
-});
+// Cookie bảo mật chứa JWT (HttpOnly + Secure + SameSite=None khi cross-site HTTPS production)
+const cookieOptions = () => {
+  const isSecure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';
+  return {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: isSecure ? 'none' : 'lax',
+    maxAge: 7 * 24 * 3600 * 1000,
+    path: '/'
+  };
+};
 
 // Tương đương CreateToken() bên C#: NameIdentifier, userId, Email, Role, FullName
 const generateToken = (user) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
   return jwt.sign(
     { id: user.id, userId: user.id, email: user.email, role: user.role, fullName: user.fullName },
     process.env.JWT_SECRET,

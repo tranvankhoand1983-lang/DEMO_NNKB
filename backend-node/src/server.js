@@ -1,10 +1,22 @@
 require('dotenv').config();
 const express = require('express');
+const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const connectDB = require('./config/db');
+
+// Fail fast in production if required security/database variables are missing
+const isProduction = process.env.NODE_ENV === 'production';
+if (!process.env.JWT_SECRET) {
+  console.error('[FATAL] Missing required environment variable: JWT_SECRET');
+  if (isProduction) process.exit(1);
+}
+if (isProduction && !connectDB.getMongoUri()) {
+  console.error('[FATAL] Missing required MongoDB URI (MONGODB_URI / MONGO_URI / MONGO_URL) in production');
+  process.exit(1);
+}
 
 // Security Middlewares (Môn Web An Toàn - ThS. Phương Văn Cảnh)
 const {
@@ -36,6 +48,10 @@ const chatRoutes = require('./routes/chatRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5278;
+const HOST = '0.0.0.0';
+
+// Trust reverse proxy (Railway / Cloudflare) for accurate client IP & Secure cookies
+app.set('trust proxy', 1);
 
 // Connect to MongoDB
 connectDB();
@@ -46,21 +62,33 @@ app.use(helmet({
 }));
 
 // 2. Tầng Kiểm soát Nguồn gốc truy cập (CORS)
-const allowedOrigins = [
-  process.env.CLIENT_URL || 'http://localhost:5173',
-  'http://localhost:3000',
-  'http://localhost:5278',
-  'http://127.0.0.1:5173',
-  'http://127.0.0.1:3000'
-];
+const normalizeOrigin = (url) => String(url || '').trim().replace(/\/+$/, '');
+const envOrigins = [process.env.FRONTEND_URL, process.env.CLIENT_URL]
+  .filter(Boolean)
+  .flatMap((v) => v.split(','))
+  .map(normalizeOrigin)
+  .filter(Boolean);
+
+const devOrigins = isProduction
+  ? []
+  : [
+      'http://localhost:5173',
+      'http://localhost:3000',
+      'http://localhost:5278',
+      'http://127.0.0.1:5173',
+      'http://127.0.0.1:3000'
+    ];
+
+const allowedOrigins = Array.from(new Set([...envOrigins, ...devOrigins]));
 
 app.use(cors({
   origin: function (origin, callback) {
+    // Allow non-browser / server-to-server / healthcheck requests without Origin header
     if (!origin) return callback(null, true);
-    if (allowedOrigins.indexOf(origin) === -1) {
+    if (allowedOrigins.includes(normalizeOrigin(origin))) {
       return callback(null, true);
     }
-    return callback(null, true);
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -84,8 +112,10 @@ app.use('/api/account/register', authLimiter);
 
 // Basic Health Check Route
 app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'success',
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(dbReady ? 200 : 503).json({
+    status: dbReady ? 'success' : 'degraded',
+    database: dbReady ? 'connected' : 'disconnected',
     message: 'Velmora Jewelry Backend NodeJS (Express + MongoDB) is running securely',
     security: {
       helmet: 'Active',
@@ -130,12 +160,12 @@ setInterval(() => {
   expireOverdueOrders().catch(err => console.error('Auto-expire orders error:', err.message));
 }, 30000);
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   console.log(`=======================================================`);
   console.log(`  VELMORA SECURE BACKEND NODEJS SERVER STARTED         `);
   console.log(`  SECURITY: Helmet + NoSQL Guard + RateLimit + RBAC    `);
-  console.log(`  PORT: ${PORT}                                       `);
-  console.log(`  URL: http://localhost:${PORT}/api/health            `);
+  console.log(`  LISTEN: http://${HOST}:${PORT}                       `);
+  console.log(`  ENV: ${process.env.NODE_ENV || 'development'}        `);
   console.log(`=======================================================`);
 });
 

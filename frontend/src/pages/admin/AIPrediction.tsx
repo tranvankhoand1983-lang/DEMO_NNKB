@@ -44,10 +44,19 @@ const AIPrediction: React.FC = () => {
       return;
     }
 
+    const aiApiBase =
+      import.meta.env.VITE_AI_API_URL ||
+      (import.meta.env.DEV ? 'http://localhost:8000' : '');
+
+    if (!aiApiBase) {
+      setError('Module AI dự báo CPI chưa được kích hoạt trên môi trường production này.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch('http://localhost:8000/api/predict-inflation', {
+      const response = await fetch(`${aiApiBase.replace(/\/+$/, '')}/api/predict-inflation`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

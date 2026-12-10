@@ -31,8 +31,20 @@ const loadJson = (fileName) => {
 
 const runSeed = async () => {
   try {
-    const mongoUri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/web_trang_suc';
-    console.log(`Connecting to MongoDB: ${mongoUri}...`);
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DESTRUCTIVE_SEED !== 'true') {
+      console.error('[ABORTED] Destructive seed is blocked in production. Set ALLOW_DESTRUCTIVE_SEED=true only for explicit initial seeding.');
+      process.exit(1);
+    }
+    const mongoUri =
+      process.env.MONGODB_URI ||
+      process.env.MONGO_URI ||
+      process.env.MONGO_URL ||
+      (process.env.NODE_ENV === 'production' ? '' : 'mongodb://127.0.0.1:27017/web_trang_suc');
+    if (!mongoUri) {
+      console.error('[ABORTED] Missing MONGODB_URI / MONGO_URI / MONGO_URL.');
+      process.exit(1);
+    }
+    console.log('Connecting to MongoDB for seeding...');
     await mongoose.connect(mongoUri);
     console.log('MongoDB connected successfully!');
 
