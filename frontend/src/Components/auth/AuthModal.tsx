@@ -3,10 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { useGoogleLogin } from '@react-oauth/google';
 import { useAuth } from '../../store/AuthContext';
 import api from '../../services/api';
+import { authValidator, SIMPLE_PATTERN_REGEX } from '../../services/authValidator';
 import './AuthModal.css';
 
 const AuthModal: React.FC = () => {
-  const { isAuthOpen, authTab, openAuth, closeAuth, login, loginWithGoogle, register, user } = useAuth();
+  const { isAuthOpen, authTab, openAuth, closeAuth, login, completeForcePasswordChange, loginWithGoogle, register } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -19,12 +20,23 @@ const AuthModal: React.FC = () => {
   const [successMessage, setSuccessMessage] = useState('');
   const [requires2FA, setRequires2FA] = useState(false);
   const [otpCode, setOtpCode] = useState('');
+  const [forceChangeInfo, setForceChangeInfo] = useState<{
+    tempToken: string;
+    passwordAgeDays?: number;
+    maxAgeDays: number;
+    message: string;
+  } | null>(null);
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
 
   const handleClose = () => {
     closeAuth();
     setIsForgotPassword(false);
     setRequires2FA(false);
     setOtpCode('');
+    setForceChangeInfo(null);
+    setNewAdminPassword('');
+    setConfirmAdminPassword('');
     setError('');
     setSuccessMessage('');
   };
@@ -67,40 +79,92 @@ const AuthModal: React.FC = () => {
     googleLogin();
   };
 
+  const handleForcePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forceChangeInfo) return;
+    setError('');
+
+    const pwCheck = authValidator.validateAdminPassword(newAdminPassword);
+    if (!pwCheck.success) {
+      setError(pwCheck.message || 'Mật khẩu quản trị chưa đủ mạnh.');
+      return;
+    }
+    const simCheck = authValidator.checkPasswordSimilarity(password, newAdminPassword);
+    if (simCheck.tooSimilar) {
+      setError(simCheck.message);
+      return;
+    }
+    if (newAdminPassword !== confirmAdminPassword) {
+      setError('Mật khẩu xác nhận không khớp.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await completeForcePasswordChange(forceChangeInfo.tempToken, password, newAdminPassword);
+      if (!res.success) {
+        setError(res.message || 'Không thể cập nhật mật khẩu mới.');
+      } else {
+        setForceChangeInfo(null);
+        setPassword('');
+        setNewAdminPassword('');
+        setConfirmAdminPassword('');
+        setRequires2FA(false);
+        setOtpCode('');
+        navigate('/admin');
+      }
+    } catch {
+      setError('Có lỗi xảy ra. Vui lòng thử lại.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsLoading(true);
     try {
       if (authTab === 'login') {
+        const clientCheck = authValidator.validateLogin(email, password);
+        if (!clientCheck.success) {
+          setError(clientCheck.message || 'Thông tin đăng nhập không hợp lệ.');
+          setIsLoading(false);
+          return;
+        }
         const res = await login(email, password, requires2FA ? otpCode : undefined);
-        if (res === '2fa') {
+        if (res.requires2FA) {
           setRequires2FA(true);
           setError('');
-        } else if (!res) {
-          setError(requires2FA ? 'Mã xác thực 2FA không đúng hoặc đã hết hạn' : 'Email hoặc mật khẩu không đúng');
+        } else if (res.requiresPasswordChange && res.tempToken) {
+          setRequires2FA(false);
+          setOtpCode('');
+          setForceChangeInfo({
+            tempToken: res.tempToken,
+            passwordAgeDays: res.passwordAgeDays,
+            maxAgeDays: res.maxAgeDays || 30,
+            message: res.message || 'Mật khẩu quản trị đã quá 30 ngày chưa đổi. Vui lòng cập nhật mật khẩu mới.',
+          });
+          setError('');
+        } else if (!res.success) {
+          setError(res.message || (requires2FA ? 'Mã xác thực 2FA không đúng hoặc đã hết hạn' : 'Email hoặc mật khẩu không đúng'));
         } else {
           setRequires2FA(false);
           setOtpCode('');
-          // Check if admin and redirect
-          if (email === 'admin@velmora.com') {
+          if (res.role === 'admin' || email.trim().toLowerCase() === 'admin@velmora.com') {
             navigate('/admin');
           }
         }
       } else {
-        if (password !== confirmPassword) {
-          setError('Mật khẩu xác nhận không khớp');
+        const regCheck = authValidator.validateRegister({ name, email, password, confirmPassword });
+        if (!regCheck.success) {
+          setError(regCheck.message || 'Thông tin đăng ký không hợp lệ.');
           setIsLoading(false);
           return;
         }
-        if (password.length < 6) {
-          setError('Mật khẩu phải có ít nhất 6 ký tự');
-          setIsLoading(false);
-          return;
-        }
-        const ok = await register(name, email, password);
-        if (!ok) {
-          setError('Email đã được đăng ký hoặc thông tin không hợp lệ.');
+        const res = await register(name, email, password);
+        if (!res.success) {
+          setError(res.message || 'Email đã được đăng ký hoặc thông tin không hợp lệ.');
         }
       }
     } catch {
@@ -125,7 +189,82 @@ const AuthModal: React.FC = () => {
           <span className="auth-modal__logo-sub">JEWELRY HOUSE</span>
         </div>
 
-        {isForgotPassword ? (
+        {forceChangeInfo ? (
+          <>
+            <div style={{ textAlign: 'center', marginBottom: '16px' }}>
+              <h3 style={{ fontSize: '18px', fontWeight: 600, color: '#c0392b' }}>
+                Yêu Cầu Đổi Mật Khẩu Quản Trị
+              </h3>
+              <p style={{ fontSize: '12px', color: '#555', marginTop: '6px', lineHeight: 1.5 }}>
+                {forceChangeInfo.message}
+              </p>
+            </div>
+
+            <form className="auth-modal__form" onSubmit={handleForcePasswordSubmit}>
+              <div className="form-group">
+                <label htmlFor="auth-admin-new-pass">Mật khẩu quản trị mới (&ge; 12 ký tự)</label>
+                <div className="auth-modal__password-wrapper">
+                  <input
+                    id="auth-admin-new-pass"
+                    type={showPassword ? 'text' : 'password'}
+                    className="form-control"
+                    placeholder="VD: Velmora#Guard26!"
+                    value={newAdminPassword}
+                    onChange={e => { setNewAdminPassword(e.target.value); setError(''); }}
+                    required
+                    autoFocus
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="auth-modal__password-toggle"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword ? 'Ẩn' : 'Hiện'}
+                  </button>
+                </div>
+                <div style={{ fontSize: '11px', color: '#666', marginTop: '6px', lineHeight: 1.5 }}>
+                  <div>• Tối thiểu 12 ký tự, không khoảng trắng, có chữ hoa, thường, số và ký tự đặc biệt</div>
+                  <div>• Không chứa chuỗi đơn giản (1234, abcd, qwerty...) và <strong>không được sát với mật khẩu cũ</strong></div>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="auth-admin-confirm-pass">Xác nhận mật khẩu mới</label>
+                <input
+                  id="auth-admin-confirm-pass"
+                  type={showPassword ? 'text' : 'password'}
+                  className="form-control"
+                  placeholder="Nhập lại mật khẩu mới"
+                  value={confirmAdminPassword}
+                  onChange={e => { setConfirmAdminPassword(e.target.value); setError(''); }}
+                  required
+                  autoComplete="new-password"
+                />
+              </div>
+
+              {error && <p className="auth-modal__error">{error}</p>}
+
+              <button type="submit" className="btn-primary auth-modal__submit" disabled={isLoading}>
+                {isLoading ? <span className="auth-modal__spinner" /> : 'Cập Nhật & Đăng Nhập Admin'}
+              </button>
+            </form>
+
+            <p className="auth-modal__switch" style={{ marginTop: '16px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setForceChangeInfo(null);
+                  setNewAdminPassword('');
+                  setConfirmAdminPassword('');
+                  setError('');
+                }}
+              >
+                Quay lại Đăng nhập
+              </button>
+            </p>
+          </>
+        ) : isForgotPassword ? (
           <>
             <div className="auth-modal__forgot-header" style={{ textAlign: 'center', marginBottom: '20px' }}>
               <h3 style={{ fontSize: '20px', fontWeight: 600, color: '#333' }}>Khôi Phục Mật Khẩu</h3>
@@ -208,23 +347,6 @@ const AuthModal: React.FC = () => {
 
             {/* Form */}
             <form className="auth-modal__form" onSubmit={handleSubmit}>
-              {authTab === 'login' && requires2FA && (
-                <div className="form-group">
-                  <label htmlFor="auth-otp">Mã xác thực 2FA (6 chữ số từ Authenticator)</label>
-                  <input
-                    id="auth-otp"
-                    type="text"
-                    maxLength={6}
-                    className="form-control"
-                    placeholder="Nhập 6 chữ số OTP"
-                    value={otpCode}
-                    onChange={e => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                    required
-                    autoFocus
-                  />
-                </div>
-              )}
-
               {authTab === 'register' && (
                 <div className="form-group">
                   <label htmlFor="auth-name">Họ và tên</label>
@@ -285,6 +407,16 @@ const AuthModal: React.FC = () => {
                     )}
                   </button>
                 </div>
+                {authTab === 'register' && (
+                  <div style={{ fontSize: '11px', color: '#666', marginTop: '6px', lineHeight: 1.5, display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
+                    <span style={{ color: password.length >= 8 ? '#27ae60' : '#888' }}>✓ &ge; 8 ký tự</span>
+                    <span style={{ color: /[A-Z]/.test(password) ? '#27ae60' : '#888' }}>✓ Chữ hoa</span>
+                    <span style={{ color: /[a-z]/.test(password) ? '#27ae60' : '#888' }}>✓ Chữ thường</span>
+                    <span style={{ color: /\d/.test(password) ? '#27ae60' : '#888' }}>✓ Số</span>
+                    <span style={{ color: /[^A-Za-z0-9\s]/.test(password) ? '#27ae60' : '#888' }}>✓ Ký tự đặc biệt</span>
+                    <span style={{ color: password && !/\s/.test(password) && !/(.)\1{3}/.test(password) && !SIMPLE_PATTERN_REGEX.test(password) ? '#27ae60' : '#888' }}>✓ Không quá đơn giản</span>
+                  </div>
+                )}
               </div>
 
               {authTab === 'login' && requires2FA && (

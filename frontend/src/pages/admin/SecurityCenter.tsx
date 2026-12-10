@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
+import { authValidator } from '../../services/authValidator';
 import './AdminLayout.css';
 
 type Tab = 'overview' | 'account' | 'logs' | 'backups';
@@ -122,8 +123,20 @@ const SecurityCenter: React.FC = () => {
 
   const handleStrongPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setMsg(null);
+
+    const pwCheck = authValidator.validateAdminPassword(newPassword);
+    if (!pwCheck.success) {
+      setMsg({ type: 'error', text: pwCheck.message || 'Mật khẩu quản trị chưa đạt chuẩn mạnh.' });
+      return;
+    }
+    const simCheck = authValidator.checkPasswordSimilarity(currentPassword, newPassword);
+    if (simCheck.tooSimilar) {
+      setMsg({ type: 'error', text: simCheck.message });
+      return;
+    }
+
+    setBusy(true);
     try {
       const res = await api.post('/security/admin-password', { currentPassword, newPassword });
       setMsg({ type: 'success', text: res.data.message });
@@ -222,10 +235,18 @@ const SecurityCenter: React.FC = () => {
                     {overview.adminAccount.twoFactorEnabled ? 'Đã kích hoạt (An toàn)' : 'Chưa bật (Khuyến nghị bật)'}
                   </strong>
                 </p>
-                <p style={{ fontSize: 13, marginBottom: 12 }}>
+                <p style={{ fontSize: 13, marginBottom: 8 }}>
                   Mã hóa mật khẩu Bcrypt:{' '}
                   <strong style={{ color: overview.adminAccount.isPasswordHashed ? '#27ae60' : '#c0392b' }}>
                     {overview.adminAccount.isPasswordHashed ? 'Đã mã hóa Bcrypt' : 'Cần nâng cấp sang mật khẩu mạnh (>=12 ký tự)'}
+                  </strong>
+                </p>
+                <p style={{ fontSize: 13, marginBottom: 12 }}>
+                  Chu kỳ đổi mật khẩu ({overview.adminAccount.maxPasswordAgeDays || 30} ngày):{' '}
+                  <strong style={{ color: overview.adminAccount.needsPasswordRotation ? '#c0392b' : '#27ae60' }}>
+                    {overview.adminAccount.needsPasswordRotation
+                      ? `Đã quá hạn (${overview.adminAccount.passwordAgeDays ?? 0} ngày) — cần đổi ngay`
+                      : `Còn ${overview.adminAccount.daysUntilRotation ?? 30} ngày (đã dùng ${overview.adminAccount.passwordAgeDays ?? 0}/${overview.adminAccount.maxPasswordAgeDays || 30} ngày)`}
                   </strong>
                 </p>
                 <button className="btn-primary" style={{ fontSize: 12 }} onClick={() => setActiveTab('account')}>
@@ -330,7 +351,9 @@ const SecurityCenter: React.FC = () => {
               <div className="admin-card" style={{ padding: 24 }}>
                 <h3 style={{ marginBottom: 12 }}>Đổi mật khẩu quản trị chuẩn mạnh</h3>
                 <p style={{ fontSize: 13, color: '#555', marginBottom: 16 }}>
-                  Yêu cầu: tối thiểu <strong>12 ký tự</strong>, gồm chữ hoa, chữ thường, số và ký tự đặc biệt; tự động mã hóa <strong>Bcrypt (12 rounds)</strong> và ghi dấu lịch đổi định kỳ 90 ngày.
+                  Yêu cầu: tối thiểu <strong>12 ký tự</strong>, gồm chữ hoa, chữ thường, số và ký tự đặc biệt, không chứa chuỗi đơn giản,{' '}
+                  <strong>không được trùng hoặc sát với mật khẩu cũ</strong> (kiểm tra cả lịch sử 5 mật khẩu gần nhất). Tự động mã hóa{' '}
+                  <strong>Bcrypt (12 rounds)</strong> và bắt buộc đổi định kỳ mỗi <strong>30 ngày</strong>.
                 </p>
                 <form onSubmit={handleStrongPassword}>
                   <div className="form-group">

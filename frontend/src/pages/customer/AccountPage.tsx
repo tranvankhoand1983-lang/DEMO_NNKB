@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../store/AuthContext';
 import api from '../../services/api';
+import { authValidator, SIMPLE_PATTERN_REGEX } from '../../services/authValidator';
 import './AccountPage.css';
 
 type Tab = 'profile' | 'password' | 'orders' | 'favorites';
@@ -94,34 +95,24 @@ const AccountPage: React.FC = () => {
 
     if (hasError) return;
 
-    // 2. Validate new password strength (only if newPassword is filled)
-    if (/\s/.test(newPassword)) {
-      setNewPasswordError('Mật khẩu không được chứa khoảng trắng.');
-      return;
-    }
-    if (newPassword.length < 8) {
-      setNewPasswordError('Mật khẩu phải có ít nhất 8 ký tự.');
-      return;
-    }
-    if (!/[a-z]/.test(newPassword)) {
-      setNewPasswordError('Mật khẩu phải chứa ít nhất một chữ cái thường.');
-      return;
-    }
-    if (!/[A-Z]/.test(newPassword)) {
-      setNewPasswordError('Mật khẩu phải chứa ít nhất một chữ cái hoa.');
-      return;
-    }
-    if (!/[0-9]/.test(newPassword)) {
-      setNewPasswordError('Mật khẩu phải chứa ít nhất một chữ số.');
-      return;
-    }
-    if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(newPassword)) {
-      setNewPasswordError('Mật khẩu phải chứa ít nhất một ký tự đặc biệt.');
+    // 2. Validate new password strength via regex (Admin >= 12 ký tự, User >= 8 ký tự, chặn mật khẩu quá đơn giản)
+    const isAdmin = user.role === 'admin';
+    const pwCheck = isAdmin
+      ? authValidator.validateAdminPassword(newPassword)
+      : authValidator.validateUserPassword(newPassword);
+    if (!pwCheck.success) {
+      setNewPasswordError(pwCheck.message || 'Mật khẩu mới chưa đủ mạnh.');
       return;
     }
 
-    // 3. Old password must differ from new password
-    if (currentPassword === newPassword) {
+    // 3. Old password must differ from new password (Admin: cấm sát với mật khẩu cũ)
+    if (isAdmin) {
+      const simCheck = authValidator.checkPasswordSimilarity(currentPassword, newPassword);
+      if (simCheck.tooSimilar) {
+        setNewPasswordError(simCheck.message);
+        return;
+      }
+    } else if (currentPassword === newPassword) {
       setNewPasswordError('Mật khẩu mới phải khác mật khẩu hiện tại.');
       return;
     }
@@ -148,6 +139,8 @@ const AccountPage: React.FC = () => {
       const data = err.response?.data;
       if (data?.field === 'currentPassword') {
         setCurrentPasswordError(data.message || 'Mật khẩu hiện tại không đúng.');
+      } else if (data?.field === 'newPassword') {
+        setNewPasswordError(data.message || 'Mật khẩu mới không hợp lệ.');
       } else if (err.response?.status === 401) {
         setCurrentPasswordError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
       } else {
@@ -360,12 +353,17 @@ const AccountPage: React.FC = () => {
                     )}
                     {newPassword && !newPasswordError && (
                       <div className="account-form__pw-rules">
-                        <span className={newPassword.length >= 8 ? 'rule-pass' : 'rule-fail'}>✓ Ít nhất 8 ký tự</span>
+                        <span className={newPassword.length >= (user.role === 'admin' ? 12 : 8) ? 'rule-pass' : 'rule-fail'}>
+                          ✓ Ít nhất {user.role === 'admin' ? 12 : 8} ký tự
+                        </span>
                         <span className={/[a-z]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Chữ cái thường</span>
                         <span className={/[A-Z]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Chữ cái hoa</span>
                         <span className={/[0-9]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Chữ số</span>
-                        <span className={/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Ký tự đặc biệt</span>
+                        <span className={/[^A-Za-z0-9\s]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Ký tự đặc biệt</span>
                         <span className={!/\s/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Không có khoảng trắng</span>
+                        <span className={!/(.)\1{3}/.test(newPassword) && !SIMPLE_PATTERN_REGEX.test(newPassword) ? 'rule-pass' : 'rule-fail'}>
+                          ✓ Không chứa chuỗi đơn giản / lặp ký tự
+                        </span>
                       </div>
                     )}
                   </div>

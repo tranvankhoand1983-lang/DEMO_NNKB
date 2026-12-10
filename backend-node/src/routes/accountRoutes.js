@@ -5,6 +5,7 @@ const { protect } = require('../middlewares/authMiddleware');
 
 router.post('/register', accountController.register);
 router.post('/login', accountController.login);
+router.post('/force-change-password', accountController.forceChangePassword);
 router.post('/google-login', accountController.googleLogin);
 router.post('/logout', accountController.logout);
 router.put('/change-password', protect, accountController.changePassword);

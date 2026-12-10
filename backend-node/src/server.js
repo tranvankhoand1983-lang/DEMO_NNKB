@@ -6,7 +6,7 @@ const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const connectDB = require('./config/db');
 
-// Security Middlewares (Môn Web An Toàn - ThS. Phương Văn Cảnh)
+// Security Middlewares 
 const {
   preventNoSqlInjection,
   authLimiter,
@@ -158,7 +158,7 @@ setTimeout(() => {
   if (listBackups().length === 0) {
     createBackup('startup_initial')
       .then(info => console.log(`[Initial Backup] Đã tạo bản sao lưu đầu tiên: ${info.fileName}`))
-      .catch(() => {});
+      .catch(() => { });
   }
 }, 8000);
 

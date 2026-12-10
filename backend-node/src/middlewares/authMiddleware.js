@@ -27,7 +27,10 @@ const protect = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, getSecret());
-    const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password');
+    if (decoded.purpose === 'force_password_change') {
+      return res.status(401).json({ message: 'Vui lòng hoàn tất đổi mật khẩu quản trị định kỳ trước khi tiếp tục.' });
+    }
+    const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password -passwordHistory -twoFactorSecret');
     if (!user) {
       return res.status(401).json({ message: 'Tài khoản không tồn tại trên hệ thống' });
     }
@@ -47,7 +50,8 @@ const optionalAuth = async (req, res, next) => {
   if (!token) return next();
   try {
     const decoded = jwt.verify(token, getSecret());
-    const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password');
+    if (decoded.purpose === 'force_password_change') return next();
+    const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password -passwordHistory -twoFactorSecret');
     if (user && user.isActive !== false) req.user = user;
   } catch {
     // Ignore invalid optional token

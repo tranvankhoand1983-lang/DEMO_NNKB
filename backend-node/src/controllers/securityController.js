@@ -4,8 +4,15 @@ const SecurityLog = require('../models/SecurityLog');
 const { generateBase32Secret, verifyTotp, buildOtpAuthUrl } = require('../utils/totp');
 const { createBackup, listBackups, verifyBackupIntegrity } = require('../utils/backupService');
 const { recordSecurityEvent } = require('../middlewares/securityMiddleware');
-
-const STRONG_PASS_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{12,}$/;
+const {
+  ADMIN_PASSWORD_MAX_AGE_DAYS,
+  MAX_PASSWORD_HISTORY,
+  validateAdminPassword,
+  checkPasswordSimilarity,
+  buildPasswordHistoryEntry,
+  checkAgainstPasswordHistory,
+  getAdminPasswordRotationStatus
+} = require('../utils/passwordPolicy');
 
 // GET /api/security/overview (Admin)
 exports.getOverview = async (req, res) => {
@@ -22,9 +29,7 @@ exports.getOverview = async (req, res) => {
 
     const backups = listBackups();
     const isPasswordHashed = Boolean(adminUser?.password && adminUser.password.startsWith('$2'));
-    const passwordAgeDays = adminUser?.passwordUpdatedAt
-      ? Math.floor((Date.now() - new Date(adminUser.passwordUpdatedAt).getTime()) / (24 * 3600 * 1000))
-      : null;
+    const rotation = getAdminPasswordRotationStatus(adminUser);
 
     res.json({
       httpsAndHsts: {
@@ -46,8 +51,11 @@ exports.getOverview = async (req, res) => {
         email: adminUser?.email || '',
         twoFactorEnabled: Boolean(adminUser?.twoFactorEnabled),
         isPasswordHashed,
-        passwordAgeDays,
-        needsPasswordRotation: !isPasswordHashed || (passwordAgeDays !== null && passwordAgeDays >= 90)
+        passwordAgeDays: rotation.passwordAgeDays,
+        maxPasswordAgeDays: ADMIN_PASSWORD_MAX_AGE_DAYS,
+        daysUntilRotation: rotation.daysRemaining,
+        lastPasswordChangedAt: rotation.lastChangedAt,
+        needsPasswordRotation: !isPasswordHashed || rotation.expired
       },
       monitoring: {
         totalLogs,
@@ -218,7 +226,7 @@ exports.disable2FA = async (req, res) => {
   }
 };
 
-// POST /api/security/admin-password (Admin: đặt mật khẩu mạnh >= 12 ký tự & băm bcrypt)
+// POST /api/security/admin-password (Admin: đặt mật khẩu mạnh >= 12 ký tự, không sát mật khẩu cũ, chu kỳ 30 ngày)
 exports.updateStrongAdminPassword = async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
@@ -230,12 +238,50 @@ exports.updateStrongAdminPassword = async (req, res) => {
       : user.password === currentPassword;
     if (!ok) return res.status(400).json({ message: 'Mật khẩu hiện tại không chính xác.' });
 
-    if (!STRONG_PASS_REGEX.test(String(newPassword || ''))) {
-      return res.status(400).json({
-        message: 'Mật khẩu quản trị bắt buộc từ 12 ký tự trở lên, gồm chữ hoa, chữ thường, số và ký tự đặc biệt!'
-      });
+    const pwCheck = validateAdminPassword(String(newPassword || ''));
+    if (!pwCheck.valid) {
+      return res.status(400).json({ message: pwCheck.message });
     }
 
+    const directSim = checkPasswordSimilarity(currentPassword, newPassword);
+    if (directSim.tooSimilar) {
+      recordSecurityEvent({
+        eventType: 'PASSWORD_TOO_SIMILAR',
+        severity: 'warning',
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/security/admin-password',
+        statusCode: 400,
+        message: `Admin cập nhật mật khẩu quá sát mật khẩu cũ: ${directSim.reason}`
+      });
+      return res.status(400).json({ message: directSim.reason });
+    }
+
+    const histSim = await checkAgainstPasswordHistory(newPassword, user.passwordHistory);
+    if (histSim.tooSimilar) {
+      recordSecurityEvent({
+        eventType: 'PASSWORD_TOO_SIMILAR',
+        severity: 'warning',
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/security/admin-password',
+        statusCode: 400,
+        message: `Admin cập nhật mật khẩu quá sát lịch sử mật khẩu cũ: ${histSim.reason}`
+      });
+      return res.status(400).json({ message: histSim.reason });
+    }
+
+    const oldEntry = await buildPasswordHistoryEntry(currentPassword, user.password);
+    user.passwordHistory = [oldEntry, ...(Array.isArray(user.passwordHistory) ? user.passwordHistory : [])].slice(
+      0,
+      MAX_PASSWORD_HISTORY
+    );
     user.password = await bcrypt.hash(newPassword, 12);
     user.passwordUpdatedAt = new Date();
     await user.save();
@@ -250,9 +296,9 @@ exports.updateStrongAdminPassword = async (req, res) => {
       method: 'POST',
       path: '/api/security/admin-password',
       statusCode: 200,
-      message: 'Admin cập nhật mật khẩu mạnh (>= 12 ký tự, mã hóa Bcrypt cost 12)'
+      message: 'Admin cập nhật mật khẩu mạnh (>= 12 ký tự, khác biệt mật khẩu cũ, chu kỳ 30 ngày)'
     });
-    res.json({ message: 'Đã cập nhật mật khẩu quản trị chuẩn mạnh thành công!' });
+    res.json({ message: 'Đã cập nhật mật khẩu quản trị chuẩn mạnh thành công! Chu kỳ đổi định kỳ 30 ngày đã được làm mới.' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

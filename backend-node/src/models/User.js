@@ -15,6 +15,17 @@ const userSchema = new mongoose.Schema({
   newsletterOptin: { type: Boolean, default: false },
   walletBalance: { type: Number, default: 0 },
   passwordUpdatedAt: { type: Date, default: null },
+  passwordHistory: {
+    type: [
+      {
+        hash: { type: String, required: true },
+        coreHash: { type: String, default: null },
+        trigrams: { type: [String], default: [] },
+        changedAt: { type: Date, default: Date.now }
+      }
+    ],
+    default: []
+  },
   twoFactorEnabled: { type: Boolean, default: false },
   twoFactorSecret: { type: String, default: null },
   isActive: { type: Boolean, default: true },
