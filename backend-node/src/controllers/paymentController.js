@@ -41,13 +41,10 @@ exports.createPaymentLink = async (req, res) => {
       return res.status(500).json({ message: 'Thiếu cấu hình PayOS (ClientId, ApiKey, ChecksumKey)' });
     }
 
-    const frontendUrl =
-      process.env.FRONTEND_URL ||
-      process.env.CLIENT_URL ||
-      (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5173');
-    if (!frontendUrl) {
-      return res.status(500).json({ message: 'Thiếu cấu hình FRONTEND_URL cho liên kết thanh toán' });
-    }
+    const reqOrigin = req.headers.origin;
+    const frontendUrl = (reqOrigin && /^https?:\/\//.test(reqOrigin))
+      ? reqOrigin
+      : (process.env.CLIENT_URL || 'http://localhost:5173');
     const orderCode = Date.now() % 1_000_000_000;
     // Dùng giá trị đơn hàng từ DB (chỉ fallback sang amount nếu hợp lệ)
     const payAmount = Math.round(Number(order.totalAmount || amount));
@@ -174,12 +171,6 @@ exports.checkStatus = async (req, res) => {
 };
 
 exports.syncStatus = async (req, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    return res.status(403).json({
-      success: false,
-      message: 'Endpoint sync-status bị vô hiệu hóa trên production. Trạng thái thanh toán được cập nhật qua webhook PayOS có xác thực chữ ký.'
-    });
-  }
   try {
     const { orderId, status } = req.query;
     const order = await Order.findOne({ id: orderId });

@@ -3,13 +3,18 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
-// Cookie bảo mật chứa JWT (HttpOnly + Secure + SameSite=None khi cross-site HTTPS production)
-const cookieOptions = () => {
-  const isSecure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';
+// Cookie bảo mật chứa JWT (tự động bật cờ Secure khi truy cập qua HTTPS / Cloudflare Tunnel)
+const cookieOptions = (req) => {
+  const isHttps = Boolean(
+    req?.secure ||
+    req?.headers?.['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.COOKIE_SECURE === 'true'
+  );
   return {
     httpOnly: true,
-    secure: isSecure,
-    sameSite: isSecure ? 'none' : 'lax',
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
     maxAge: 7 * 24 * 3600 * 1000,
     path: '/'
   };
@@ -17,9 +22,6 @@ const cookieOptions = () => {
 
 // Tương đương CreateToken() bên C#: NameIdentifier, userId, Email, Role, FullName
 const generateToken = (user) => {
-  if (!process.env.JWT_SECRET) {
-    throw new Error('JWT_SECRET environment variable is required');
-  }
   return jwt.sign(
     { id: user.id, userId: user.id, email: user.email, role: user.role, fullName: user.fullName },
     process.env.JWT_SECRET,
@@ -27,9 +29,9 @@ const generateToken = (user) => {
   );
 };
 
-const sendAuth = (res, user, extraUserFields = {}) => {
+const sendAuth = (req, res, user, extraUserFields = {}) => {
   const token = generateToken(user);
-  res.cookie('token', token, cookieOptions());
+  res.cookie('token', token, cookieOptions(req));
   return res.json({
     token,
     user: {
@@ -83,7 +85,7 @@ exports.register = async (req, res) => {
       isActive: true
     });
 
-    return sendAuth(res, user);
+    return sendAuth(req, res, user);
   } catch (err) {
     return res.status(500).send(err.message);
   }
@@ -107,7 +109,7 @@ exports.login = async (req, res) => {
       return res.status(401).send('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.');
     }
 
-    return sendAuth(res, user, { avatar: user.avatar });
+    return sendAuth(req, res, user, { avatar: user.avatar });
   } catch (err) {
     return res.status(500).send(err.message);
   }
@@ -158,7 +160,7 @@ exports.googleLogin = async (req, res) => {
       return res.status(401).send('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.');
     }
 
-    return sendAuth(res, user, { avatar: user.avatar, provider: user.provider });
+    return sendAuth(req, res, user, { avatar: user.avatar, provider: user.provider });
   } catch (err) {
     return res.status(500).send(err.message);
   }
@@ -220,6 +222,6 @@ exports.forgotPassword = async (req, res) => {
 
 // POST /api/account/logout — xoá cookie JWT
 exports.logout = (req, res) => {
-  res.clearCookie('token', { ...cookieOptions(), maxAge: undefined });
+  res.clearCookie('token', { ...cookieOptions(req), maxAge: undefined });
   return res.json({ message: 'Đã đăng xuất' });
 };
