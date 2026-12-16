@@ -17,6 +17,10 @@ const Favorite = require('../models/Favorite');
 const Wishlist = require('../models/Wishlist');
 const Service = require('../models/Service');
 const Supplier = require('../models/Supplier');
+const Conversation = require('../models/Conversation');
+const Message = require('../models/Message');
+const Notification = require('../models/Notification');
+const EmailLog = require('../models/EmailLog');
 
 const BACKUPS_DIR = path.resolve(__dirname, '../../../database/backups');
 
@@ -35,7 +39,11 @@ const COLLECTIONS = [
   ['favorites', Favorite],
   ['wishlist', Wishlist],
   ['services', Service],
-  ['suppliers', Supplier]
+  ['suppliers', Supplier],
+  ['conversations', Conversation],
+  ['messages', Message],
+  ['notifications', Notification],
+  ['email_logs', EmailLog]
 ];
 
 const ensureDir = () => {

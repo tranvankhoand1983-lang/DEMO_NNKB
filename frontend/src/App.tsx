@@ -12,6 +12,7 @@ import AuthModal from './Components/auth/AuthModal';
 import VoucherPopup from './Components/VoucherPopup';
 import Notification from './Components/common/Notification';
 import { NotificationProvider } from './store/NotificationContext';
+import { MessagingProvider } from './store/MessagingContext';
 import AiChatbot from './Components/layout/AiChatbot';
 
 import HomePage from './pages/customer/HomePage';
@@ -23,6 +24,7 @@ import CheckoutPage from './pages/customer/CheckoutPage';
 import CheckoutSuccess from './pages/customer/CheckoutSuccess';
 import FavoritesPage from './pages/customer/FavoritesPage';
 import OrdersPage from './pages/customer/OrdersPage';
+import MessagesPage from './pages/customer/MessagesPage';
 import AccountPage from './pages/customer/AccountPage';
 import ContactPage from './pages/customer/ContactPage';
 import Blog from './pages/customer/Blog';
@@ -38,6 +40,7 @@ import ContentManagement from './pages/admin/ContentManagement';
 import OrderList from './pages/admin/OrderList';
 import AdminPlaceholder from './pages/admin/AdminPlaceholder';
 import AIPrediction from './pages/admin/AIPrediction';
+import AdminMessages from './pages/admin/AdminMessages';
 import SecurityCenter from './pages/admin/SecurityCenter';
 import './index.css';
 
@@ -81,6 +84,7 @@ function AppContent() {
         <Route path="customers" element={<CustomerList />} />
         <Route path="content" element={<ContentManagement />} />
         <Route path="orders" element={<OrderList />} />
+        <Route path="messages" element={<AdminMessages />} />
         <Route path="ai-prediction" element={<AIPrediction />} />
         <Route path="settings" element={<SecurityCenter />} />
       </Route>
@@ -98,6 +102,7 @@ function AppContent() {
               <Route path="/checkout" element={<CheckoutPage />} />
               <Route path="/checkout/success" element={<CheckoutSuccess />} />
               <Route path="/orders" element={<OrdersPage />} />
+              <Route path="/messages" element={<MessagesPage />} />
               <Route path="/favorites" element={<FavoritesPage />} />
               <Route path="/account" element={<AccountPage />} />
               <Route path="/contact" element={<ContactPage />} />
@@ -121,16 +126,18 @@ function App() {
     <BrowserRouter>
       <ScrollToTop />
       <AuthProvider>
-        <VoucherProvider>
-          <NotificationProvider>
-            <FavoritesProvider>
-              <CartProvider>
-                <AppContent />
-                <Notification />
-              </CartProvider>
-            </FavoritesProvider>
-          </NotificationProvider>
-        </VoucherProvider>
+        <MessagingProvider>
+          <VoucherProvider>
+            <NotificationProvider>
+              <FavoritesProvider>
+                <CartProvider>
+                  <AppContent />
+                  <Notification />
+                </CartProvider>
+              </FavoritesProvider>
+            </NotificationProvider>
+          </VoucherProvider>
+        </MessagingProvider>
       </AuthProvider>
     </BrowserRouter>
   );

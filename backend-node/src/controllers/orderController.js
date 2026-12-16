@@ -28,6 +28,12 @@ const adjustVariantStock = async (items, sign) => {
 };
 
 const User = require('../models/User');
+const {
+  notifyOrderCreated,
+  notifyPaymentConfirmed,
+  notifyOrderStatusChanged,
+  notifyOrderCancelled
+} = require('../utils/orderEventService');
 const PAYMENT_TIMEOUT_MS = 24 * 60 * 60 * 1000; // < 24 tiếng chờ thanh toán
 
 // Đồng bộ trạng thái & hạn thanh toán cho các đơn online chưa thanh toán, tự động hủy nếu quá 24h
@@ -51,14 +57,27 @@ const syncAndExpireOrders = async () => {
       ord.paymentExpiresAt = new Date(baseTime + PAYMENT_TIMEOUT_MS);
       changed = true;
     }
+    let justExpired = false;
     if (ord.paymentExpiresAt && ord.paymentExpiresAt <= now) {
       await adjustVariantStock(ord.items || [], +1);
       ord.orderStatus = 'Hủy';
       ord.status = 'Hủy';
       ord.paymentStatus = 'Failed';
+      ord.cancelledBy = 'system';
+      ord.cancelReason = 'Quá thời hạn 24 giờ chưa hoàn tất thanh toán';
+      ord.cancelledAt = now;
       changed = true;
+      justExpired = true;
     }
     if (changed) await ord.save();
+    if (justExpired) {
+      await notifyOrderCancelled(ord, {
+        cancelledBy: 'system',
+        cancelReason: ord.cancelReason,
+        wasPaid: false,
+        refundCompleted: false
+      }).catch((e) => console.error('[Expire Order Notify Error]:', e.message));
+    }
   }
 };
 exports.expireOverdueOrders = syncAndExpireOrders;
@@ -338,6 +357,9 @@ exports.placeOrder = async (req, res) => {
       }
     }
 
+    // Gửi thông báo tạo đơn (COD -> tin nhắn tiếp nhận chưa thanh toán; Online -> chỉ báo chờ thanh toán)
+    await notifyOrderCreated(newOrder).catch((e) => console.error('[PlaceOrder Notify Error]:', e.message));
+
     res.status(200).json({ orderId: newOrder.id, total: newOrder.totalAmount });
   } catch (err) {
     res.status(500).send('Lỗi máy chủ khi xử lý đơn hàng: ' + err.message);
@@ -357,21 +379,38 @@ exports.updateOrderStatus = async (req, res) => {
     if (!order) return res.status(404).json({ message: 'Đơn hàng không tồn tại' });
 
     const prevStatus = order.orderStatus || order.status;
+    const wasPaid = (order.paymentStatus || '').toLowerCase() === 'paid';
+    const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
+    const cancelReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+
     if (newStatus === 'Hủy' && prevStatus !== 'Hủy') {
       await adjustVariantStock(order.items || [], +1);
     } else if (newStatus !== 'Hủy' && prevStatus === 'Hủy') {
       await adjustVariantStock(order.items || [], -1);
     }
 
-    if (['Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất'].includes(newStatus)) {
+    let refunded = 0;
+    let codJustPaid = false;
+    if (newStatus === 'Hoàn tất') {
       if (order.paymentStatus !== 'Paid') {
+        order.paymentStatus = 'Paid';
+        order.paidAt = new Date();
+        order.paymentDate = order.paidAt;
+        if (isCod) codJustPaid = true;
+      }
+    } else if (['Chờ lấy hàng', 'Chờ giao hàng'].includes(newStatus)) {
+      // Với COD: khách thanh toán khi nhận hàng (không đánh dấu Paid sớm khi mới xác nhận/đang giao)
+      if (!isCod && order.paymentStatus !== 'Paid') {
         order.paymentStatus = 'Paid';
         order.paidAt = new Date();
         order.paymentDate = order.paidAt;
       }
     } else if (newStatus === 'Hủy') {
-      if ((order.paymentStatus || '').toLowerCase() === 'paid') {
-        await refundPaidOrderToUser(order);
+      order.cancelledBy = 'admin';
+      order.cancelReason = cancelReason || 'Đơn hàng được hủy bởi cửa hàng VELMORA';
+      order.cancelledAt = new Date();
+      if (wasPaid) {
+        refunded = await refundPaidOrderToUser(order);
       } else {
         order.paymentStatus = 'Failed';
       }
@@ -382,6 +421,21 @@ exports.updateOrderStatus = async (req, res) => {
     order.orderStatus = newStatus;
     order.status = newStatus;
     await order.save();
+
+    if (newStatus === 'Hủy' && prevStatus !== 'Hủy') {
+      await notifyOrderCancelled(order, {
+        cancelledBy: 'admin',
+        cancelReason: order.cancelReason,
+        wasPaid,
+        refundCompleted: refunded > 0,
+        refundAmount: refunded
+      }).catch((e) => console.error('[Admin Cancel Notify Error]:', e.message));
+    } else if (newStatus !== prevStatus) {
+      if (codJustPaid) {
+        await notifyPaymentConfirmed(order, { source: 'cod' }).catch(() => {});
+      }
+      await notifyOrderStatusChanged(order, newStatus).catch((e) => console.error('[Order Status Notify Error]:', e.message));
+    }
 
     res.json({ message: 'Cập nhật trạng thái thành công', status: order.orderStatus, paymentStatus: order.paymentStatus });
   } catch (err) {
@@ -399,14 +453,22 @@ exports.markOrderAsReceived = async (req, res) => {
       return res.status(400).json({ message: 'Chỉ có thể xác nhận nhận hàng khi đơn đang được giao' });
     }
 
+    const wasPaid = (order.paymentStatus || '').toLowerCase() === 'paid';
+    const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
     order.orderStatus = 'Hoàn tất';
     order.status = 'Hoàn tất';
-    if (order.paymentStatus !== 'Paid') {
+    if (!wasPaid) {
       order.paymentStatus = 'Paid';
       order.paidAt = new Date();
       order.paymentDate = order.paidAt;
     }
     await order.save();
+
+    if (!wasPaid && isCod) {
+      await notifyPaymentConfirmed(order, { source: 'cod' }).catch(() => {});
+    }
+    await notifyOrderStatusChanged(order, 'Hoàn tất').catch(() => {});
+
     res.json({ message: 'Cập nhật trạng thái thành công', status: order.orderStatus, paymentStatus: order.paymentStatus });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -428,8 +490,11 @@ exports.cancelOrder = async (req, res) => {
 
     await adjustVariantStock(order.items || [], +1);
 
+    const wasPaid = (order.paymentStatus || '').toLowerCase() === 'paid';
+    const cancelReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+
     let refunded = 0;
-    if ((order.paymentStatus || '').toLowerCase() === 'paid') {
+    if (wasPaid) {
       refunded = await refundPaidOrderToUser(order);
     } else {
       order.paymentStatus = 'Failed';
@@ -437,7 +502,18 @@ exports.cancelOrder = async (req, res) => {
 
     order.orderStatus = 'Hủy';
     order.status = 'Hủy';
+    order.cancelledBy = 'customer';
+    order.cancelReason = cancelReason || 'Khách hàng yêu cầu hủy đơn';
+    order.cancelledAt = new Date();
     await order.save();
+
+    await notifyOrderCancelled(order, {
+      cancelledBy: 'customer',
+      cancelReason: order.cancelReason,
+      wasPaid,
+      refundCompleted: refunded > 0,
+      refundAmount: refunded
+    }).catch((e) => console.error('[Customer Cancel Notify Error]:', e.message));
 
     res.json({
       message: refunded > 0

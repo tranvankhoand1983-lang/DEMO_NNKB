@@ -75,6 +75,27 @@ const SecurityCenter: React.FC = () => {
     }
   };
 
+  const handleDownloadBackup = async (fileName: string) => {
+    setMsg(null);
+    try {
+      const res = await api.get(`/security/backups/${encodeURIComponent(fileName)}/download`, {
+        responseType: 'blob'
+      });
+      const blob = new Blob([res.data], { type: 'application/json' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setMsg({ type: 'success', text: `Đã tải bản sao lưu ngoại tuyến ${fileName} về máy tính của bạn.` });
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.response?.data?.message || 'Không thể tải file sao lưu.' });
+    }
+  };
+
   const handleSetup2FA = async () => {
     setBusy(true);
     setMsg(null);
@@ -477,9 +498,14 @@ const SecurityCenter: React.FC = () => {
                         <td>{(b.sizeBytes / 1024).toFixed(1)} KB</td>
                         <td><code style={{ fontSize: 11 }}>{b.checksumSha256?.slice(0, 14)}...</code></td>
                         <td>
-                          <button className="btn-icon" onClick={() => handleVerifyBackup(b.fileName)}>
-                            Kiểm tra toàn vẹn
-                          </button>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button className="btn-icon" onClick={() => handleVerifyBackup(b.fileName)}>
+                              Kiểm tra toàn vẹn
+                            </button>
+                            <button className="btn-icon" onClick={() => handleDownloadBackup(b.fileName)}>
+                              Tải về máy
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))

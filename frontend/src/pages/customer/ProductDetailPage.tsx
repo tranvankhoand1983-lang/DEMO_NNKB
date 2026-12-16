@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ChevronDown } from 'lucide-react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import { ChevronDown, MessageCircle } from 'lucide-react';
 import api from '../../services/api';
 import { Product } from '../../types';
 import { useCart } from '../../store/CartContext';
 import { useAuth } from '../../store/AuthContext';
 import { useFavorites } from '../../store/FavoritesContext';
 import { useNotification } from '../../store/NotificationContext';
+import { setPostLoginRedirect } from '../../store/MessagingContext';
 
 import ProductCard from '../../Components/product/ProductCard';
 import SizeGuideDrawer from '../../Components/product/SizeGuideDrawer';
+import ProductReviewsSection, { ReviewStats } from '../../Components/product/ProductReviewsSection';
 import './ProductDetailPage.css';
 
 const formatPrice = (n: number) => new Intl.NumberFormat('vi-VN').format(n) + '₫';
@@ -39,9 +41,13 @@ const ProductDetailPage: React.FC = () => {
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'policy' | 'description' | 'faq' | 'reviews'>('description');
   const [expandedFaq, setExpandedFaq] = useState<number | null>(null);
-  const [reviews, setReviews] = useState<any[]>([]);
-  const [newReview, setNewReview] = useState({ rating: 5, comment: '' });
-  const { isAuthenticated } = useAuth();
+  const [reviewStats, setReviewStats] = useState<ReviewStats>({
+    averageRating: 0,
+    totalReviews: 0,
+    counts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 }
+  });
+  const { isAuthenticated, openAuth } = useAuth();
+  const navigate = useNavigate();
 
   const productFaqs = [
     {
@@ -75,13 +81,17 @@ const ProductDetailPage: React.FC = () => {
         const all = allRes.data as Product[];
         setRelated(all.filter(p => p.category === prodRes.data.category && p.id !== prodRes.data.id).slice(0, 4));
 
-        // Fetch reviews separately so it doesn't block product loading
+        // Fetch real per-product review stats separately so it doesn't block product loading
         try {
-          const revRes = await api.get(`/reviews/product/${id}`);
-          setReviews(revRes.data);
+          const revRes = await api.get(`/reviews/product/${id}?limit=1`);
+          if (revRes.data?.stats) {
+            setReviewStats(revRes.data.stats);
+          } else {
+            setReviewStats({ averageRating: 0, totalReviews: 0, counts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 } });
+          }
         } catch (revErr) {
           console.warn('Could not fetch reviews:', revErr);
-          setReviews([]);
+          setReviewStats({ averageRating: 0, totalReviews: 0, counts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 } });
         }
       } catch (err) {
         console.error('Error fetching product detail:', err);
@@ -118,20 +128,17 @@ const ProductDetailPage: React.FC = () => {
     setTimeout(() => setAdded(false), 2000);
   };
 
-  const submitReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await api.post('/reviews', {
-        productId: product.id,
-        rating: newReview.rating,
-        comment: newReview.comment
-      });
-      setReviews([res.data, ...reviews]);
-      setNewReview({ rating: 5, comment: '' });
-      showNotification('Cảm ơn bạn đã đánh giá sản phẩm!', 'success');
-    } catch {
-      showNotification("Lỗi khi gửi đánh giá.", "error");
+  const handleAskAboutProduct = () => {
+    if (!isAuthenticated) {
+      setPostLoginRedirect(`/products/${product.id}`);
+      showNotification('Vui lòng đăng nhập để nhắn tin hỏi cửa hàng về sản phẩm này.', 'warning');
+      openAuth('login');
+      return;
     }
+    const qs = new URLSearchParams();
+    qs.set('productId', String(product.id));
+    if (selectedSize) qs.set('size', selectedSize);
+    navigate(`/messages?${qs.toString()}`);
   };
 
   const disc = (selectedVariant?.originalPrice ?? product.originalPrice)
@@ -186,13 +193,24 @@ const ProductDetailPage: React.FC = () => {
             <p className="product-detail__category">{CATEGORY_MAP[product.category]}</p>
             <h1 className="product-detail__name">{product.name}</h1>
 
-            {/* Rating */}
-            <div className="product-detail__rating">
+            {/* Rating (tính thực tế từ đánh giá riêng của sản phẩm này) */}
+            <div
+              className="product-detail__rating"
+              style={{ cursor: 'pointer' }}
+              onClick={() => {
+                setActiveTab('reviews');
+                setTimeout(() => {
+                  document.getElementById('product-reviews-section')?.scrollIntoView({ behavior: 'smooth' });
+                }, 60);
+              }}
+            >
               <span className="product-detail__stars">
-                {'★'.repeat(Math.floor(product.rating))}{'☆'.repeat(5 - Math.floor(product.rating))}
+                {'★'.repeat(Math.round(reviewStats.averageRating))}{'☆'.repeat(5 - Math.round(reviewStats.averageRating))}
               </span>
               <span className="product-detail__rating-text">
-                {product.rating} ({product.reviews} đánh giá)
+                {reviewStats.totalReviews > 0
+                  ? `${reviewStats.averageRating.toFixed(1)} (${reviewStats.totalReviews} đánh giá)`
+                  : 'Chưa có đánh giá'}
               </span>
             </div>
 
@@ -343,6 +361,27 @@ const ProductDetailPage: React.FC = () => {
                 </svg>
               </button>
             </div>
+
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={handleAskAboutProduct}
+                style={{
+                  width: '100%',
+                  marginTop: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '12px 16px',
+                  borderColor: 'var(--color-gold)',
+                  color: 'var(--color-gold-dark, #a88749)',
+                  fontWeight: 500
+                }}
+              >
+                <MessageCircle size={17} />
+                Bạn thắc mắc về sản phẩm?
+              </button>
             </div>
 
             {/* Features */}
@@ -384,7 +423,7 @@ const ProductDetailPage: React.FC = () => {
               className={`product-tab-btn ${activeTab === 'reviews' ? 'active' : ''}`}
               onClick={() => setActiveTab('reviews')}
             >
-              Đánh giá ({reviews.length})
+              Đánh giá ({reviewStats.totalReviews})
             </button>
           </div>
 
@@ -477,59 +516,7 @@ const ProductDetailPage: React.FC = () => {
 
             {activeTab === 'reviews' && (
               <div className="tab-content reviews-content" style={{ width: '100%', maxWidth: 'none' }}>
-                <div style={{ width: '100%' }}>
-                  {isAuthenticated ? (
-                    <form onSubmit={submitReview} className="review-form">
-                      <h4 style={{ marginBottom: 16 }}>Viết đánh giá của bạn</h4>
-                      <div className="form-group">
-                        <select 
-                           value={newReview.rating} 
-                           onChange={e => setNewReview({...newReview, rating: Number(e.target.value)})}
-                           className="form-control"
-                           style={{ width: '160px' }}
-                        >
-                           <option value="5">5 Sao (Tuyệt vời)</option>
-                           <option value="4">4 Sao (Khá tốt)</option>
-                           <option value="3">3 Sao (Bình thường)</option>
-                           <option value="2">2 Sao (Kém)</option>
-                           <option value="1">1 Sao (Tệ)</option>
-                        </select>
-                      </div>
-                      <div className="form-group">
-                        <textarea 
-                          placeholder="Nhận xét của bạn về sản phẩm này..." 
-                          className="form-control"
-                          rows={4}
-                          value={newReview.comment}
-                          onChange={e => setNewReview({...newReview, comment: e.target.value})}
-                          required
-                        />
-                      </div>
-                      <button type="submit" className="btn-primary">Gửi đánh giá</button>
-                    </form>
-                  ) : (
-                    <div style={{ padding: 24, background: '#f5f5f5', textAlign: 'center', marginBottom: 32, borderRadius: 8 }}>
-                      Vui lòng đăng nhập để đánh giá sản phẩm.
-                    </div>
-                  )}
-
-                  <div className="reviews-list">
-                     {reviews.length === 0 ? (
-                       <p style={{ textAlign: 'center', color: '#666', marginTop: 32 }}>Chưa có đánh giá nào cho sản phẩm này.</p>
-                     ) : reviews.map(r => (
-                       <div key={r.id} className="review-item" style={{ borderBottom: '1px solid #eee', padding: '24px 0' }}>
-                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                           <strong>{r.userName}</strong>
-                           <span style={{ color: '#999', fontSize: 14 }}>{new Date(r.createdAt).toLocaleDateString('vi-VN')}</span>
-                         </div>
-                         <div style={{ color: 'var(--color-gold)', marginBottom: 8 }}>
-                           {'★'.repeat(r.rating)}{'☆'.repeat(5 - r.rating)}
-                         </div>
-                         <p style={{ margin: 0, color: '#444' }}>{r.comment}</p>
-                       </div>
-                     ))}
-                  </div>
-                </div>
+                <ProductReviewsSection productId={product.id} onStatsChange={setReviewStats} />
               </div>
             )}
           </div>

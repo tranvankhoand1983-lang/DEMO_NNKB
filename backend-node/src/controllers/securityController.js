@@ -136,6 +136,40 @@ exports.verifyBackup = async (req, res) => {
   }
 };
 
+// GET /api/security/backups/:fileName/download (Admin - tải bản sao lưu ngoại tuyến về máy)
+exports.downloadBackup = async (req, res) => {
+  try {
+    const path = require('path');
+    const fs = require('fs');
+    const { BACKUPS_DIR } = require('../utils/backupService');
+    const safeName = path.basename(String(req.params.fileName || ''));
+    if (!/^backup-[A-Za-z0-9_-]+\.json$/.test(safeName)) {
+      return res.status(400).json({ message: 'Tên file sao lưu không hợp lệ.' });
+    }
+    const filePath = path.join(BACKUPS_DIR, safeName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ message: 'File sao lưu không tồn tại.' });
+    }
+    recordSecurityEvent({
+      eventType: 'BACKUP_DOWNLOADED',
+      severity: 'info',
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      ip: req.ip,
+      method: 'GET',
+      path: `/api/security/backups/${safeName}/download`,
+      statusCode: 200,
+      message: `Admin tải bản sao lưu ngoại tuyến ${safeName} về máy cá nhân`
+    });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    return res.sendFile(filePath);
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+};
+
 // POST /api/security/2fa/setup (Admin)
 exports.setup2FA = async (req, res) => {
   try {

@@ -1,10 +1,13 @@
 require('dotenv').config();
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const connectDB = require('./config/db');
+const { initSocketServer } = require('./utils/socketServer');
+const { retryFailedEmails } = require('./utils/emailService');
 
 // Security Middlewares 
 const {
@@ -34,9 +37,12 @@ const serviceRoutes = require('./routes/serviceRoutes');
 const supplierRoutes = require('./routes/supplierRoutes');
 const statisticsRoutes = require('./routes/statisticsRoutes');
 const chatRoutes = require('./routes/chatRoutes');
+const messageRoutes = require('./routes/messageRoutes');
+const notificationRoutes = require('./routes/notificationRoutes');
 const securityRoutes = require('./routes/securityRoutes');
 
 const app = express();
+const server = http.createServer(app);
 const PORT = process.env.PORT || 5278;
 
 // Tin tưởng proxy tầng 1 (Cloudflare Tunnel / Nginx) để Rate Limiter đọc đúng IP khách
@@ -55,9 +61,10 @@ app.use(helmet({
   }
 }));
 
-// 2. Tầng Kiểm soát Nguồn gốc truy cập (CORS)
+// 2. Tầng Kiểm soát Nguồn gốc truy cập (CORS nghiêm ngặt)
 const allowedOrigins = [
-  process.env.CLIENT_URL || 'http://localhost:5173',
+  process.env.FRONTEND_URL,
+  process.env.CLIENT_URL,
   'https://tranminhnguyet005.id.vn',
   'https://www.tranminhnguyet005.id.vn',
   'http://localhost:5173',
@@ -66,15 +73,22 @@ const allowedOrigins = [
   'http://localhost:5278',
   'http://127.0.0.1:5173',
   'http://127.0.0.1:3000'
-];
+].filter(Boolean);
+
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true;
+  if (allowedOrigins.includes(origin)) return true;
+  // Cho phép preview deployment hợp lệ trên Cloudflare Pages của chính dự án
+  if (/^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(origin)) return true;
+  return false;
+};
 
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.indexOf(origin) === -1) {
+    if (isAllowedOrigin(origin)) {
       return callback(null, true);
     }
-    return callback(null, true);
+    return callback(new Error(`Origin không được phép truy cập API: ${origin}`));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -138,7 +152,12 @@ app.use('/api/services', serviceRoutes);
 app.use('/api/suppliers', supplierRoutes);
 app.use('/api/statistics', statisticsRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/messages', messageRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/security', securityRoutes);
+
+// Khởi tạo Socket.IO xác thực JWT cho nhắn tin hai chiều & thông báo realtime
+initSocketServer(server, allowedOrigins);
 
 // Start Server
 const { expireOverdueOrders } = require('./controllers/orderController');
@@ -162,10 +181,16 @@ setTimeout(() => {
   }
 }, 8000);
 
-app.listen(PORT, () => {
+// Tự động thử gửi lại email bị lỗi mỗi 5 phút
+setInterval(() => {
+  retryFailedEmails().catch(err => console.error('Retry failed emails error:', err.message));
+}, 5 * 60 * 1000);
+
+server.listen(PORT, () => {
   console.log(`=======================================================`);
   console.log(`  VELMORA SECURE BACKEND NODEJS SERVER STARTED         `);
   console.log(`  SECURITY: Helmet + NoSQL Guard + RateLimit + RBAC    `);
+  console.log(`  REALTIME: Socket.IO 2-Way Chat & Notifications       `);
   console.log(`  PORT: ${PORT}                                       `);
   console.log(`  URL: http://localhost:${PORT}/api/health            `);
   console.log(`=======================================================`);

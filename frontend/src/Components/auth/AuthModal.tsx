@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useGoogleLogin } from '@react-oauth/google';
 import { useAuth } from '../../store/AuthContext';
+import { consumePostLoginRedirect } from '../../store/MessagingContext';
 import api from '../../services/api';
 import { authValidator, SIMPLE_PATTERN_REGEX } from '../../services/authValidator';
 import './AuthModal.css';
@@ -65,7 +66,12 @@ const AuthModal: React.FC = () => {
       setIsLoading(true);
       try {
         const ok = await loginWithGoogle(tokenResponse.access_token);
-        if (!ok) setError('Đăng nhập bằng Google thất bại.');
+        if (!ok) {
+          setError('Đăng nhập bằng Google thất bại.');
+        } else {
+          const redirectPath = consumePostLoginRedirect();
+          if (redirectPath) navigate(redirectPath);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -111,7 +117,8 @@ const AuthModal: React.FC = () => {
         setConfirmAdminPassword('');
         setRequires2FA(false);
         setOtpCode('');
-        navigate('/admin');
+        const redirectPath = consumePostLoginRedirect();
+        navigate(redirectPath && redirectPath.startsWith('/admin') ? redirectPath : '/admin');
       }
     } catch {
       setError('Có lỗi xảy ra. Vui lòng thử lại.');
@@ -151,8 +158,12 @@ const AuthModal: React.FC = () => {
         } else {
           setRequires2FA(false);
           setOtpCode('');
-          if (res.role === 'admin' || email.trim().toLowerCase() === 'admin@velmora.com') {
-            navigate('/admin');
+          const isAdminLogin = res.role === 'admin' || email.trim().toLowerCase() === 'admin@velmora.com';
+          const redirectPath = consumePostLoginRedirect();
+          if (isAdminLogin) {
+            navigate(redirectPath && redirectPath.startsWith('/admin') ? redirectPath : '/admin');
+          } else if (redirectPath) {
+            navigate(redirectPath);
           }
         }
       } else {
@@ -165,6 +176,9 @@ const AuthModal: React.FC = () => {
         const res = await register(name, email, password);
         if (!res.success) {
           setError(res.message || 'Email đã được đăng ký hoặc thông tin không hợp lệ.');
+        } else {
+          const redirectPath = consumePostLoginRedirect();
+          if (redirectPath) navigate(redirectPath);
         }
       }
     } catch {

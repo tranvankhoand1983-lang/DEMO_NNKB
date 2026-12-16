@@ -2,6 +2,11 @@ const crypto = require('crypto');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const { verifyPayOSSignature, recordSecurityEvent } = require('../middlewares/securityMiddleware');
+const {
+  notifyPaymentConfirmed,
+  notifyPaymentFailed,
+  notifyOrderCancelled
+} = require('../utils/orderEventService');
 
 const restoreOrderStock = async (items) => {
   for (const item of (items || [])) {
@@ -95,6 +100,7 @@ exports.createPaymentLink = async (req, res) => {
     order.paymentStatus = 'Pending';
     order.orderStatus = 'Chờ thanh toán';
     order.status = 'Chờ thanh toán';
+    order.paymentOrderCode = orderCode;
     if (!order.paymentExpiresAt) {
       order.paymentExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     }
@@ -137,26 +143,60 @@ exports.handleWebhook = async (req, res) => {
     }
 
     const orderId = data.description;
-    if (!orderId) return res.json({ success: false, message: 'No orderId in description' });
-
-    const order = await Order.findOne({ id: orderId });
+    const webhookOrderCode = data.orderCode ? Number(data.orderCode) : null;
+    let order = orderId ? await Order.findOne({ id: orderId }) : null;
+    if (!order && webhookOrderCode) {
+      order = await Order.findOne({ paymentOrderCode: webhookOrderCode });
+    }
     if (!order) return res.json({ success: false, message: 'Order not found' });
 
+    const expectedAmount = Math.round(Number(order.totalAmount || order.total || 0));
+    const paidAmount = Number(data.amount || 0);
+
     if ((code || data.code) === '00') {
+      if (paidAmount < expectedAmount) {
+        recordSecurityEvent({
+          eventType: 'PAYOS_AMOUNT_MISMATCH',
+          severity: 'critical',
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/payos/webhook',
+          statusCode: 400,
+          message: `Số tiền webhook PayOS (${paidAmount}) nhỏ hơn giá trị đơn ${order.id} (${expectedAmount})`
+        });
+        return res.status(400).json({ success: false, message: 'Amount mismatch' });
+      }
       if (order.paymentStatus !== 'Paid') {
         order.paymentStatus = 'Paid';
         order.orderStatus = 'Chờ lấy hàng';
         order.status = 'Chờ lấy hàng';
         order.paidAt = new Date();
         order.paymentDate = order.paidAt;
+        order.paymentTransactionId = data.reference || (webhookOrderCode ? String(webhookOrderCode) : order.paymentTransactionId);
         await order.save();
       }
+      // Chống trùng lặp bằng eventKey payment_paid:<orderId> kể cả khi PayOS gửi webhook nhiều lần
+      await notifyPaymentConfirmed(order, {
+        transactionId: order.paymentTransactionId,
+        source: 'payos'
+      }).catch((e) => console.error('[PayOS Webhook Notify Error]:', e.message));
     } else if (order.paymentStatus !== 'Paid' && order.orderStatus !== 'Hủy') {
       order.paymentStatus = 'Failed';
       order.orderStatus = 'Hủy';
       order.status = 'Hủy';
+      order.cancelledBy = 'system';
+      order.cancelReason = data.desc || 'Giao dịch thanh toán trực tuyến thất bại';
+      order.cancelledAt = new Date();
       await restoreOrderStock(order.items);
       await order.save();
+
+      await notifyPaymentFailed(order, order.cancelReason).catch(() => {});
+      await notifyOrderCancelled(order, {
+        cancelledBy: 'system',
+        cancelReason: order.cancelReason,
+        wasPaid: false,
+        refundCompleted: false
+      }).catch(() => {});
     }
 
     res.json({ success: true });
@@ -172,36 +212,89 @@ exports.checkStatus = async (req, res) => {
     res.json({
       id: order.id,
       orderStatus: order.orderStatus,
-      paymentStatus: order.paymentStatus
+      paymentStatus: order.paymentStatus,
+      paymentTransactionId: order.paymentTransactionId || null
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// GET /api/payos/sync-status?orderId=... — Xác minh trực tiếp qua PayOS REST API v2 (KHÔNG tin tham số URL status=PAID)
 exports.syncStatus = async (req, res) => {
   try {
-    const { orderId, status } = req.query;
-    const order = await Order.findOne({ id: orderId });
+    const { orderId } = req.query;
+    if (!orderId) return res.status(400).json({ success: false, message: 'Thiếu orderId' });
+    const order = await Order.findOne({ id: String(orderId) });
     if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
 
-    if (status === 'PAID' && order.paymentStatus !== 'Paid') {
-      order.paymentStatus = 'Paid';
-      order.orderStatus = 'Chờ lấy hàng';
-      order.status = 'Chờ lấy hàng';
-      order.paidAt = new Date();
-      order.paymentDate = order.paidAt;
-      await order.save();
-    } else if (status === 'CANCELLED' && order.paymentStatus !== 'Paid' && order.orderStatus !== 'Hủy') {
-      order.paymentStatus = 'Failed';
-      order.orderStatus = 'Hủy';
-      order.status = 'Hủy';
-      await restoreOrderStock(order.items);
-      await order.save();
+    const clientId = process.env.PAYOS_CLIENT_ID;
+    const apiKey = process.env.PAYOS_API_KEY;
+
+    // Xác minh trạng thái giao dịch thật trực tiếp từ máy chủ PayOS bằng paymentOrderCode
+    if (order.paymentOrderCode && clientId && apiKey) {
+      try {
+        const verifyRes = await fetch(
+          `https://api-merchant.payos.vn/v2/payment-requests/${order.paymentOrderCode}`,
+          {
+            method: 'GET',
+            headers: {
+              'x-client-id': clientId,
+              'x-api-key': apiKey
+            }
+          }
+        );
+        const verifyJson = await verifyRes.json();
+        const remoteStatus = String(verifyJson?.data?.status || '').toUpperCase();
+        const remotePaidAmount = Number(verifyJson?.data?.amountPaid ?? verifyJson?.data?.amount ?? 0);
+        const expectedAmount = Math.round(Number(order.totalAmount || order.total || 0));
+
+        if (verifyRes.ok && verifyJson.code === '00' && remoteStatus === 'PAID' && remotePaidAmount >= expectedAmount) {
+          const txRef =
+            verifyJson.data?.transactions?.[0]?.reference ||
+            verifyJson.data?.id ||
+            String(order.paymentOrderCode);
+          if (order.paymentStatus !== 'Paid') {
+            order.paymentStatus = 'Paid';
+            order.orderStatus = 'Chờ lấy hàng';
+            order.status = 'Chờ lấy hàng';
+            order.paidAt = new Date();
+            order.paymentDate = order.paidAt;
+            order.paymentTransactionId = txRef;
+            await order.save();
+          }
+          await notifyPaymentConfirmed(order, { transactionId: txRef, source: 'payos' }).catch(() => {});
+        } else if (
+          verifyRes.ok &&
+          verifyJson.code === '00' &&
+          (remoteStatus === 'CANCELLED' || remoteStatus === 'EXPIRED') &&
+          order.paymentStatus !== 'Paid' &&
+          order.orderStatus !== 'Hủy'
+        ) {
+          order.paymentStatus = 'Failed';
+          order.orderStatus = 'Hủy';
+          order.status = 'Hủy';
+          order.cancelledBy = 'system';
+          order.cancelReason = 'Giao dịch thanh toán trực tuyến đã bị hủy hoặc hết hạn';
+          order.cancelledAt = new Date();
+          await restoreOrderStock(order.items);
+          await order.save();
+          await notifyPaymentFailed(order, order.cancelReason).catch(() => {});
+          await notifyOrderCancelled(order, {
+            cancelledBy: 'system',
+            cancelReason: order.cancelReason,
+            wasPaid: false,
+            refundCompleted: false
+          }).catch(() => {});
+        }
+      } catch (verifyErr) {
+        console.error('[PayOS Verify API Error]:', verifyErr.message);
+      }
     }
 
     res.json({
       success: true,
+      verifiedByGateway: Boolean(order.paymentOrderCode && clientId && apiKey),
       paymentStatus: order.paymentStatus,
       orderStatus: order.orderStatus
     });

@@ -4,6 +4,7 @@ import { useCart } from '../../store/CartContext';
 import { useAuth } from '../../store/AuthContext';
 import { useVouchers } from '../../store/VoucherContext';
 import { useFavorites } from '../../store/FavoritesContext';
+import { useMessaging } from '../../store/MessagingContext';
 import './Navbar.css';
 
 const Navbar: React.FC = () => {
@@ -12,13 +13,22 @@ const Navbar: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
   const { totalItems, openCart } = useCart();
   const { user, isAuthenticated, openAuth, logout } = useAuth();
   const { openVoucher } = useVouchers();
   const { favorites } = useFavorites();
+  const {
+    unreadMessages,
+    unreadNotifications,
+    notifications,
+    markNotificationRead,
+    markAllNotificationsRead
+  } = useMessaging();
   const navigate = useNavigate();
   const searchRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
@@ -34,6 +44,9 @@ const Navbar: React.FC = () => {
     const handleClickOutside = (e: MouseEvent) => {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
+      }
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -108,6 +121,9 @@ const Navbar: React.FC = () => {
                     </div>
                     <Link to="/account" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>Tài khoản của tôi</Link>
                     <Link to="/orders" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>Đơn hàng</Link>
+                    <Link to="/messages" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>
+                      Tin nhắn với cửa hàng {unreadMessages > 0 ? `(${unreadMessages})` : ''}
+                    </Link>
                     {user?.role === 'admin' && (
                       <Link to="/admin" className="navbar__user-item navbar__user-admin" onClick={() => setUserMenuOpen(false)}>
                         <strong>🛠 Trang quản trị</strong>
@@ -123,6 +139,76 @@ const Navbar: React.FC = () => {
                   <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
                 </svg>
               </button>
+            )}
+
+            {isAuthenticated && (
+              <>
+                <Link to="/messages" className="navbar__icon-btn" aria-label="Tin nhắn với cửa hàng" title="Tin nhắn với cửa hàng">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                  {unreadMessages > 0 && <span className="navbar__cart-badge">{unreadMessages > 99 ? '99+' : unreadMessages}</span>}
+                </Link>
+
+                <div className="navbar__notif-wrap" ref={notifRef}>
+                  <button
+                    className="navbar__icon-btn"
+                    onClick={() => setNotifOpen(!notifOpen)}
+                    aria-label="Thông báo"
+                    title="Thông báo"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                    </svg>
+                    {unreadNotifications > 0 && (
+                      <span className="navbar__cart-badge">{unreadNotifications > 99 ? '99+' : unreadNotifications}</span>
+                    )}
+                  </button>
+
+                  {notifOpen && (
+                    <div className="navbar__notif-dropdown">
+                      <div className="navbar__notif-header">
+                        <strong>Thông báo ({unreadNotifications} chưa đọc)</strong>
+                        {unreadNotifications > 0 && (
+                          <button type="button" onClick={() => markAllNotificationsRead('customer')}>
+                            Đọc tất cả
+                          </button>
+                        )}
+                      </div>
+                      <div className="navbar__notif-list">
+                        {notifications.length === 0 ? (
+                          <div className="navbar__notif-empty">Chưa có thông báo nào.</div>
+                        ) : (
+                          notifications.map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              className={`navbar__notif-item ${!n.isRead ? 'unread' : ''}`}
+                              onClick={async () => {
+                                if (!n.isRead) await markNotificationRead(n.id);
+                                setNotifOpen(false);
+                                navigate(n.link || '/messages');
+                              }}
+                            >
+                              <div className="navbar__notif-title">{n.title}</div>
+                              <div className="navbar__notif-msg">{n.message}</div>
+                              <div className="navbar__notif-time">
+                                {new Date(n.createdAt).toLocaleString('vi-VN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  day: '2-digit',
+                                  month: '2-digit'
+                                })}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
             <Link to="/favorites" className="navbar__icon-btn navbar__fav-btn" aria-label="Yêu thích" style={{ position: 'relative' }}>
@@ -167,6 +253,7 @@ const Navbar: React.FC = () => {
               <>
                 <Link to="/account" onClick={() => setMenuOpen(false)}>Tài Khoản Của Tôi</Link>
                 <Link to="/orders" onClick={() => setMenuOpen(false)}>Đơn Hàng</Link>
+                <Link to="/messages" onClick={() => setMenuOpen(false)}>Tin Nhắn {unreadMessages > 0 ? `(${unreadMessages})` : ''}</Link>
                 <Link to="/favorites" onClick={() => setMenuOpen(false)}>Yêu Thích</Link>
                 <button onClick={() => { logout(); setMenuOpen(false); }}>Đăng Xuất</button>
               </>
