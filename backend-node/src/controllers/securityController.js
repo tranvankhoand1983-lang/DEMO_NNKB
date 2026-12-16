@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const SecurityLog = require('../models/SecurityLog');
 const { generateBase32Secret, verifyTotp, buildOtpAuthUrl } = require('../utils/totp');
@@ -318,6 +319,7 @@ exports.updateStrongAdminPassword = async (req, res) => {
     );
     user.password = await bcrypt.hash(newPassword, 12);
     user.passwordUpdatedAt = new Date();
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     recordSecurityEvent({
@@ -330,9 +332,25 @@ exports.updateStrongAdminPassword = async (req, res) => {
       method: 'POST',
       path: '/api/security/admin-password',
       statusCode: 200,
-      message: 'Admin cập nhật mật khẩu mạnh (>= 12 ký tự, khác biệt mật khẩu cũ, chu kỳ 30 ngày)'
+      message: 'Admin cập nhật mật khẩu mạnh (>= 12 ký tự, khác biệt mật khẩu cũ, chu kỳ 30 ngày, thu hồi phiên cũ)'
     });
-    res.json({ message: 'Đã cập nhật mật khẩu quản trị chuẩn mạnh thành công! Chu kỳ đổi định kỳ 30 ngày đã được làm mới.' });
+    const newToken = jwt.sign(
+      { id: user.id, userId: user.id, email: user.email, role: user.role, fullName: user.fullName, tv: user.tokenVersion },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    );
+    const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production');
+    res.cookie('token', newToken, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: isHttps ? 'none' : 'lax',
+      maxAge: 7 * 24 * 3600 * 1000,
+      path: '/'
+    });
+    res.json({
+      message: 'Đã cập nhật mật khẩu quản trị chuẩn mạnh thành công! Chu kỳ đổi định kỳ 30 ngày đã được làm mới.',
+      token: newToken
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

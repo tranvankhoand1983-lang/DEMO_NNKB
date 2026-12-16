@@ -8,6 +8,7 @@ const cookieParser = require('cookie-parser');
 const connectDB = require('./config/db');
 const { initSocketServer } = require('./utils/socketServer');
 const { retryFailedEmails } = require('./utils/emailService');
+const { checkExpiringSavedVouchers } = require('./utils/marketingNotificationService');
 
 // Security Middlewares 
 const {
@@ -78,8 +79,8 @@ const allowedOrigins = [
 const isAllowedOrigin = (origin) => {
   if (!origin) return true;
   if (allowedOrigins.includes(origin)) return true;
-  // Cho phép preview deployment hợp lệ trên Cloudflare Pages của chính dự án
-  if (/^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(origin)) return true;
+  // Chỉ cho phép preview/production deployment thuộc dự án velmora-jewelry trên Cloudflare Pages
+  if (/^https:\/\/([a-z0-9-]+\.)?velmora-jewelry\.pages\.dev$/i.test(origin)) return true;
   return false;
 };
 
@@ -185,6 +186,23 @@ setTimeout(() => {
 setInterval(() => {
   retryFailedEmails().catch(err => console.error('Retry failed emails error:', err.message));
 }, 5 * 60 * 1000);
+
+// Tự động kiểm tra mã ưu đãi đã lưu sắp hết hạn trong vòng 24 giờ (mỗi 10 phút)
+setInterval(() => {
+  checkExpiringSavedVouchers().catch(err => console.error('Expiring voucher reminder error:', err.message));
+}, 10 * 60 * 1000);
+setTimeout(() => {
+  checkExpiringSavedVouchers().catch(() => {});
+}, 12000);
+
+// Global error handler — không bao giờ lộ stack trace nội bộ ra phản hồi HTTP
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  const status = err.status || err.statusCode || (err.message && err.message.includes('Origin') ? 403 : 500);
+  return res.status(status).json({
+    message: status === 500 ? 'Lỗi hệ thống máy chủ. Vui lòng thử lại sau.' : err.message
+  });
+});
 
 server.listen(PORT, () => {
   console.log(`=======================================================`);

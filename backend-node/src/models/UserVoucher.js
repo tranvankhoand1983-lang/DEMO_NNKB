@@ -9,4 +9,6 @@ const userVoucherSchema = new mongoose.Schema({
   usedAt: { type: Date, default: null }
 });
 
+userVoucherSchema.index({ userId: 1, promotionId: 1 }, { unique: true });
+
 module.exports = mongoose.model('UserVoucher', userVoucherSchema, 'user_vouchers');

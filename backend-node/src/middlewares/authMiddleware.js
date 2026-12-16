@@ -37,6 +37,9 @@ const protect = async (req, res, next) => {
     if (user.isActive === false) {
       return res.status(401).json({ message: 'Tài khoản của bạn đã bị khóa.' });
     }
+    if (typeof decoded.tv === 'number' && decoded.tv !== (user.tokenVersion || 0)) {
+      return res.status(401).json({ message: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.' });
+    }
     req.user = user;
     next();
   } catch (err) {
@@ -52,7 +55,13 @@ const optionalAuth = async (req, res, next) => {
     const decoded = jwt.verify(token, getSecret());
     if (decoded.purpose === 'force_password_change') return next();
     const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password -passwordHistory -twoFactorSecret');
-    if (user && user.isActive !== false) req.user = user;
+    if (
+      user &&
+      user.isActive !== false &&
+      (typeof decoded.tv !== 'number' || decoded.tv === (user.tokenVersion || 0))
+    ) {
+      req.user = user;
+    }
   } catch {
     // Ignore invalid optional token
   }

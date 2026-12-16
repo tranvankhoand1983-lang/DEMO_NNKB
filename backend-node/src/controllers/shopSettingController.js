@@ -9,13 +9,23 @@ exports.getShopSettings = async (req, res) => {
   }
 };
 
+const pickShopSettingFields = (body = {}) => {
+  const out = {};
+  for (const k of ['phone', 'email', 'workingHours', 'address', 'facebookUrl', 'instagramUrl']) {
+    if (body[k] !== undefined) out[k] = body[k];
+  }
+  out.updatedAt = new Date();
+  return out;
+};
+
 exports.updateShopSettings = async (req, res) => {
   try {
+    const safeUpdate = pickShopSettingFields(req.body);
     let settings = await ShopSetting.findOne();
     if (settings) {
-      settings = await ShopSetting.findOneAndUpdate({}, req.body, { new: true });
+      settings = await ShopSetting.findOneAndUpdate({}, safeUpdate, { new: true });
     } else {
-      settings = await ShopSetting.create({ ...req.body, id: 1 });
+      settings = await ShopSetting.create({ ...safeUpdate, id: 1 });
     }
     res.json(settings);
   } catch (err) {

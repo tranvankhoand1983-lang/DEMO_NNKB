@@ -1,19 +1,36 @@
 const User = require('../models/User');
+const PasswordResetToken = require('../models/PasswordResetToken');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { verifyTotp } = require('../utils/totp');
 const { recordSecurityEvent } = require('../middlewares/securityMiddleware');
+const { sendPasswordResetEmail } = require('../utils/emailService');
+const {
+  generateChallenge,
+  verifyChallenge,
+  recordLoginFailure,
+  isCaptchaRequired,
+  clearLoginFailures
+} = require('../utils/captchaService');
 const {
   MAX_PASSWORD_HISTORY,
   validateUserPassword,
+  validateNewPassword,
   validateAdminPassword,
   checkPasswordSimilarity,
   buildPasswordHistoryEntry,
   checkAgainstPasswordHistory,
-  getAdminPasswordRotationStatus,
-  generateSecureTempPassword
+  getAdminPasswordRotationStatus
 } = require('../utils/passwordPolicy');
+
+// Khóa đồng thời nhẹ tại Backend để chống gửi trùng yêu cầu đăng ký/đặt lại mật khẩu trong cùng 1 thời điểm
+const inFlightRegisterEmails = new Set();
+const forgotEmailCooldown = new Map(); // email -> lastTimestamp
+const FORGOT_COOLDOWN_MS = 60 * 1000;
+const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+const hashResetToken = (raw) => crypto.createHash('sha256').update(String(raw || '')).digest('hex');
 
 // Cookie bảo mật chứa JWT (tự động bật cờ Secure khi truy cập qua HTTPS / Cloudflare Tunnel)
 const cookieOptions = (req) => {
@@ -32,10 +49,17 @@ const cookieOptions = (req) => {
   };
 };
 
-// Tương đương CreateToken() bên C#: NameIdentifier, userId, Email, Role, FullName
+// Tương đương CreateToken() bên C#: NameIdentifier, userId, Email, Role, FullName + tokenVersion (tv) để thu hồi phiên
 const generateToken = (user) => {
   return jwt.sign(
-    { id: user.id, userId: user.id, email: user.email, role: user.role, fullName: user.fullName },
+    {
+      id: user.id,
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+      fullName: user.fullName,
+      tv: user.tokenVersion || 0
+    },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
@@ -72,8 +96,19 @@ const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const findByEmailInsensitive = (email) =>
   User.findOne({ email: { $regex: `^${escapeRegex(email)}$`, $options: 'i' } });
 
+// GET /api/account/captcha — cấp thử thách CAPTCHA một lần (xác minh tại Backend)
+exports.getCaptcha = (req, res) => {
+  try {
+    const challenge = generateChallenge();
+    return res.json(challenge);
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể tạo mã xác minh CAPTCHA.' });
+  }
+};
+
 // POST /api/account/register
 exports.register = async (req, res) => {
+  let lockEmail = '';
   try {
     const { fullName, email, password, phone, address } = req.body;
     if (typeof email !== 'string' || typeof password !== 'string' || typeof fullName !== 'string' || !email.trim() || !password || !fullName.trim()) {
@@ -85,7 +120,14 @@ exports.register = async (req, res) => {
       return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
     }
 
-    const pwCheck = validateUserPassword(password);
+    if (inFlightRegisterEmails.has(normalizedEmail)) {
+      return res.status(429).json({ message: 'Yêu cầu đăng ký đang được xử lý, vui lòng đợi trong giây lát.' });
+    }
+    inFlightRegisterEmails.add(normalizedEmail);
+    lockEmail = normalizedEmail;
+
+    // Áp dụng chính sách mật khẩu mạnh thống nhất (>= 12 ký tự, chặn mật khẩu phổ biến/rò rỉ)
+    const pwCheck = validateNewPassword(password, 'Mật khẩu');
     if (!pwCheck.valid) {
       recordSecurityEvent({
         eventType: 'WEAK_PASSWORD_BLOCKED',
@@ -95,7 +137,7 @@ exports.register = async (req, res) => {
         method: 'POST',
         path: '/api/account/register',
         statusCode: 400,
-        message: `Chặn đăng ký mật khẩu quá đơn giản (${normalizedEmail}): ${pwCheck.message}`
+        message: `Chặn đăng ký mật khẩu chưa đạt chuẩn mạnh (${normalizedEmail}): ${pwCheck.message}`
       });
       return res.status(400).json({ message: pwCheck.message });
     }
@@ -108,9 +150,10 @@ exports.register = async (req, res) => {
       fullName: fullName.trim(),
       name: fullName.trim(),
       email: normalizedEmail,
-      password: await bcrypt.hash(password, 11),
+      password: await bcrypt.hash(password, 12),
       passwordUpdatedAt: new Date(),
       passwordHistory: [],
+      tokenVersion: 0,
       phone: phone || null,
       defaultAddress: address || null,
       address: address || null,
@@ -121,7 +164,12 @@ exports.register = async (req, res) => {
 
     return sendAuth(req, res, user);
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    if (err && err.code === 11000) {
+      return res.status(400).json({ message: 'Email đã tồn tại trong hệ thống.' });
+    }
+    return res.status(500).json({ message: 'Có lỗi xảy ra khi đăng ký tài khoản.' });
+  } finally {
+    if (lockEmail) inFlightRegisterEmails.delete(lockEmail);
   }
 };
 
@@ -131,10 +179,47 @@ exports.login = async (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const otpCode = typeof req.body.otpCode === 'string' ? req.body.otpCode.trim() : '';
+    const captchaId = typeof req.body.captchaId === 'string' ? req.body.captchaId.trim() : '';
+    const captchaAnswer = typeof req.body.captchaAnswer === 'string' ? req.body.captchaAnswer.trim() : '';
 
-    // Chặn mật khẩu quá đơn giản ngay từ bước đăng nhập
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
+    }
+
+    // 1. Kiểm tra yêu cầu CAPTCHA khi có nhiều lần đăng nhập thất bại trước đó
+    const needCaptcha = isCaptchaRequired(req.ip, email);
+    if (needCaptcha) {
+      if (!captchaId || !captchaAnswer) {
+        return res.status(403).json({
+          requiresCaptcha: true,
+          captcha: generateChallenge(),
+          message: 'Phát hiện nhiều lần đăng nhập thất bại. Vui lòng nhập mã xác minh CAPTCHA để tiếp tục.'
+        });
+      }
+      const capCheck = verifyChallenge(captchaId, captchaAnswer);
+      if (!capCheck.valid) {
+        recordSecurityEvent({
+          eventType: 'CAPTCHA_FAILED',
+          severity: 'warning',
+          actorEmail: email || null,
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/account/login',
+          statusCode: 400,
+          message: `Xác minh CAPTCHA thất bại (${email}): ${capCheck.reason}`
+        });
+        return res.status(400).json({
+          requiresCaptcha: true,
+          captcha: generateChallenge(),
+          message: capCheck.reason
+        });
+      }
+    }
+
+    // 2. Chặn mật khẩu quá đơn giản ngay từ bước đăng nhập
     const pwCheck = validateUserPassword(password);
     if (!pwCheck.valid) {
+      const failCount = recordLoginFailure(req.ip, email);
       recordSecurityEvent({
         eventType: 'WEAK_PASSWORD_BLOCKED',
         severity: 'warning',
@@ -145,11 +230,17 @@ exports.login = async (req, res) => {
         statusCode: 400,
         message: `Chặn đăng nhập với mật khẩu quá đơn giản (${email || 'unknown'}): ${pwCheck.message}`
       });
-      return res.status(400).json({ message: pwCheck.message });
+      const resp = { message: pwCheck.message };
+      if (failCount >= 3) {
+        resp.requiresCaptcha = true;
+        resp.captcha = generateChallenge();
+      }
+      return res.status(400).json(resp);
     }
 
     const user = email ? await findByEmailInsensitive(email) : null;
     if (!user || !user.password) {
+      const failCount = recordLoginFailure(req.ip, email);
       recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
         severity: 'warning',
@@ -160,11 +251,17 @@ exports.login = async (req, res) => {
         statusCode: 401,
         message: `Đăng nhập thất bại: không tìm thấy tài khoản (${email})`
       });
-      return res.status(401).json({ message: 'Email hoặc mật khẩu không chính xác.' });
+      const resp = { message: 'Email hoặc mật khẩu không chính xác.' };
+      if (failCount >= 3) {
+        resp.requiresCaptcha = true;
+        resp.captcha = generateChallenge();
+      }
+      return res.status(401).json(resp);
     }
 
     const ok = await verifyPassword(password, user.password);
     if (!ok) {
+      const failCount = recordLoginFailure(req.ip, email);
       recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
         severity: user.role === 'admin' ? 'critical' : 'warning',
@@ -177,7 +274,12 @@ exports.login = async (req, res) => {
         statusCode: 401,
         message: `Sai mật khẩu đăng nhập tài khoản ${user.email}`
       });
-      return res.status(401).json({ message: 'Email hoặc mật khẩu không chính xác.' });
+      const resp = { message: 'Email hoặc mật khẩu không chính xác.' };
+      if (failCount >= 3) {
+        resp.requiresCaptcha = true;
+        resp.captcha = generateChallenge();
+      }
+      return res.status(401).json(resp);
     }
 
     if (!user.isActive) {
@@ -193,6 +295,7 @@ exports.login = async (req, res) => {
         });
       }
       if (!verifyTotp(user.twoFactorSecret, otpCode)) {
+        const failCount = recordLoginFailure(req.ip, email);
         recordSecurityEvent({
           eventType: 'LOGIN_FAILED',
           severity: 'critical',
@@ -205,9 +308,17 @@ exports.login = async (req, res) => {
           statusCode: 401,
           message: `Nhập sai mã 2FA (OTP) cho tài khoản ${user.email}`
         });
-        return res.status(401).json({ message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' });
+        const resp = { message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' };
+        if (failCount >= 3) {
+          resp.requiresCaptcha = true;
+          resp.captcha = generateChallenge();
+        }
+        return res.status(401).json(resp);
       }
     }
+
+    // Đăng nhập thành công -> xóa bộ đếm thất bại để không làm phiền người dùng bình thường
+    clearLoginFailures(req.ip, email);
 
     // Chính sách bảo mật Admin: bắt buộc đổi mật khẩu định kỳ sau mỗi 30 ngày
     const rotation = getAdminPasswordRotationStatus(user);
@@ -339,6 +450,7 @@ exports.forceChangePassword = async (req, res) => {
     user.password = await bcrypt.hash(newPassword, 12);
     user.passwordUpdatedAt = new Date();
     user.passwordHistory = nextHistory;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     recordSecurityEvent({
@@ -430,9 +542,15 @@ exports.changePassword = async (req, res) => {
     if (!ok) return res.status(400).json({ field: 'currentPassword', message: 'Mật khẩu hiện tại không đúng.' });
 
     const isAdmin = String(user.role || '').toLowerCase() === 'admin';
-    const pwCheck = isAdmin ? validateAdminPassword(newPassword) : validateUserPassword(newPassword);
+    const pwCheck = isAdmin ? validateAdminPassword(newPassword) : validateNewPassword(newPassword, 'Mật khẩu mới');
     if (!pwCheck.valid) {
       return res.status(400).json({ field: 'newPassword', message: pwCheck.message });
+    }
+
+    // Không cho phép dùng lại mật khẩu hiện tại (kiểm tra tại Backend cho cả khách hàng & quản trị viên)
+    const sameAsCurrent = await verifyPassword(newPassword, user.password);
+    if (sameAsCurrent || currentPassword === newPassword) {
+      return res.status(400).json({ field: 'newPassword', message: 'Mật khẩu mới không được trùng với mật khẩu hiện tại.' });
     }
 
     if (isAdmin) {
@@ -452,12 +570,11 @@ exports.changePassword = async (req, res) => {
         });
         return res.status(400).json({ field: 'newPassword', message: directSim.reason });
       }
-      const histSim = await checkAgainstPasswordHistory(newPassword, user.passwordHistory);
-      if (histSim.tooSimilar) {
-        return res.status(400).json({ field: 'newPassword', message: histSim.reason });
-      }
-    } else if (currentPassword === newPassword) {
-      return res.status(400).json({ field: 'newPassword', message: 'Mật khẩu mới phải khác mật khẩu hiện tại.' });
+    }
+
+    const histSim = await checkAgainstPasswordHistory(newPassword, user.passwordHistory);
+    if (histSim.tooSimilar) {
+      return res.status(400).json({ field: 'newPassword', message: histSim.reason });
     }
 
     const oldEntry = await buildPasswordHistoryEntry(currentPassword, user.password);
@@ -465,8 +582,10 @@ exports.changePassword = async (req, res) => {
       0,
       MAX_PASSWORD_HISTORY
     );
-    user.password = await bcrypt.hash(newPassword, isAdmin ? 12 : 11);
+    user.password = await bcrypt.hash(newPassword, 12);
     user.passwordUpdatedAt = new Date();
+    // Thu hồi các phiên JWT cũ trên thiết bị khác và cấp phiên mới cho thiết bị hiện tại
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     recordSecurityEvent({
@@ -479,47 +598,209 @@ exports.changePassword = async (req, res) => {
       method: req.method,
       path: '/api/account/change-password',
       statusCode: 200,
-      message: `Tài khoản ${user.email} (${user.role}) đã đổi mật khẩu thành công`
+      message: `Tài khoản ${user.email} (${user.role}) đã đổi mật khẩu thành công (thu hồi phiên cũ)`
     });
 
-    return res.json({ message: 'Mật khẩu đã được thay đổi thành công.' });
+    const newToken = generateToken(user);
+    res.cookie('token', newToken, cookieOptions(req));
+    return res.json({ message: 'Mật khẩu đã được thay đổi thành công.', token: newToken });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: 'Không thể thay đổi mật khẩu lúc này.' });
   }
 };
 
-// POST /api/account/forgot-password  body: { email } (giữ nguyên hành vi bản C#)
+// POST /api/account/forgot-password — Quy trình bảo mật thực tế: tạo token một lần (15 phút), gửi email, KHÔNG lộ sự tồn tại email hay mật khẩu
 exports.forgotPassword = async (req, res) => {
   try {
     const raw = req.body && req.body.email;
-    if (typeof raw !== 'string' || !raw) {
-      return res.status(400).json({ message: 'Email không được để trống.' });
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return res.status(400).json({ message: 'Vui lòng nhập địa chỉ email.' });
     }
-    const user = await findByEmailInsensitive(raw.trim().toLowerCase());
-    if (!user) return res.status(404).json({ message: 'Email này không tồn tại trong hệ thống.' });
-
-    if (user.provider === 'google') {
-      return res.status(400).json({ message: 'Tài khoản này đăng ký qua Google, vui lòng đăng nhập bằng Google.' });
+    const normalizedEmail = raw.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
     }
 
-    const isAdmin = String(user.role || '').toLowerCase() === 'admin';
-    const tempPassword = generateSecureTempPassword(isAdmin);
-    user.password = await bcrypt.hash(tempPassword, isAdmin ? 12 : 11);
-    user.passwordUpdatedAt = new Date();
-    await user.save();
+    const genericSuccess =
+      'Nếu địa chỉ email đã được đăng ký trong hệ thống, chúng tôi đã gửi hướng dẫn kèm liên kết đặt lại mật khẩu (hiệu lực 15 phút). Vui lòng kiểm tra hộp thư đến hoặc thư rác.';
 
-    return res.json({
-      message: 'Khôi phục mật khẩu thành công!',
-      tempPassword,
-      hint: `Mật khẩu mới của bạn là: ${tempPassword}. Vui lòng đăng nhập và đổi lại mật khẩu trong trang Cá Nhân.`
+    const lastSent = forgotEmailCooldown.get(normalizedEmail) || 0;
+    if (Date.now() - lastSent < FORGOT_COOLDOWN_MS) {
+      return res.status(429).json({
+        message: 'Bạn vừa gửi yêu cầu cho email này. Vui lòng đợi 60 giây trước khi yêu cầu lại.'
+      });
+    }
+    forgotEmailCooldown.set(normalizedEmail, Date.now());
+
+    const user = await findByEmailInsensitive(normalizedEmail);
+    if (!user || user.provider === 'google' || !user.isActive) {
+      recordSecurityEvent({
+        eventType: 'PASSWORD_RESET_REQUESTED',
+        severity: 'info',
+        actorEmail: normalizedEmail,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/account/forgot-password',
+        statusCode: 200,
+        message: `Yêu cầu đặt lại mật khẩu cho email chưa đăng ký hoặc Google/bị khóa (${normalizedEmail})`
+      });
+      return res.json({ message: genericSuccess });
+    }
+
+    // Vô hiệu hóa các token reset cũ chưa dùng của user này
+    await PasswordResetToken.updateMany(
+      { userId: user.id, usedAt: null },
+      { $set: { usedAt: new Date() } }
+    );
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenDoc = await PasswordResetToken.create({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      email: user.email,
+      tokenHash: hashResetToken(rawToken),
+      expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+      usedAt: null
     });
+
+    const emailRes = await sendPasswordResetEmail({
+      user,
+      resetToken: rawToken,
+      tokenId: tokenDoc.id
+    });
+
+    recordSecurityEvent({
+      eventType: 'PASSWORD_RESET_REQUESTED',
+      severity: 'info',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      ip: req.ip,
+      method: 'POST',
+      path: '/api/account/forgot-password',
+      statusCode: 200,
+      message: `Đã tạo liên kết đặt lại mật khẩu 15 phút cho ${user.email} (Email status: ${emailRes?.log?.status || 'unknown'})`
+    });
+
+    return res.json({ message: genericSuccess });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: 'Không thể xử lý yêu cầu đặt lại mật khẩu lúc này.' });
   }
 };
 
-// POST /api/account/logout — xoá cookie JWT
-exports.logout = (req, res) => {
+// GET /api/account/reset-password/verify?token=...
+exports.verifyResetToken = async (req, res) => {
+  try {
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    if (!rawToken || rawToken.length < 32) {
+      return res.status(400).json({ valid: false, message: 'Liên kết đặt lại mật khẩu không hợp lệ.' });
+    }
+    const tokenDoc = await PasswordResetToken.findOne({ tokenHash: hashResetToken(rawToken) }).lean();
+    if (!tokenDoc || tokenDoc.usedAt || new Date(tokenDoc.expiresAt) <= new Date()) {
+      return res.status(400).json({
+        valid: false,
+        message: 'Liên kết đặt lại mật khẩu đã hết hạn hoặc đã được sử dụng.'
+      });
+    }
+    return res.json({ valid: true, expiresAt: tokenDoc.expiresAt });
+  } catch {
+    return res.status(500).json({ valid: false, message: 'Không thể xác minh liên kết.' });
+  }
+};
+
+// POST /api/account/reset-password — body: { token, newPassword }
+exports.resetPassword = async (req, res) => {
+  try {
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!rawToken || rawToken.length < 32) {
+      return res.status(400).json({ message: 'Liên kết đặt lại mật khẩu không hợp lệ.' });
+    }
+
+    const tokenDoc = await PasswordResetToken.findOne({ tokenHash: hashResetToken(rawToken) });
+    if (!tokenDoc || tokenDoc.usedAt || new Date(tokenDoc.expiresAt) <= new Date()) {
+      return res.status(400).json({ message: 'Liên kết đặt lại mật khẩu đã hết hạn hoặc đã được sử dụng.' });
+    }
+
+    const user = await User.findOne({ id: tokenDoc.userId });
+    if (!user || !user.isActive) {
+      return res.status(404).json({ message: 'Tài khoản không tồn tại hoặc đã bị khóa.' });
+    }
+
+    const isAdmin = String(user.role || '').toLowerCase() === 'admin';
+    const pwCheck = isAdmin ? validateAdminPassword(newPassword) : validateNewPassword(newPassword, 'Mật khẩu mới');
+    if (!pwCheck.valid) {
+      return res.status(400).json({ field: 'newPassword', message: pwCheck.message });
+    }
+
+    // Không cho phép đặt lại mật khẩu trùng với mật khẩu hiện tại
+    if (user.password && (await verifyPassword(newPassword, user.password))) {
+      return res.status(400).json({
+        field: 'newPassword',
+        message: 'Mật khẩu mới không được trùng với mật khẩu hiện tại.'
+      });
+    }
+
+    const histSim = await checkAgainstPasswordHistory(newPassword, user.passwordHistory);
+    if (histSim.tooSimilar) {
+      return res.status(400).json({ field: 'newPassword', message: histSim.reason });
+    }
+
+    // Đánh dấu token đã sử dụng nguyên tử (atomic) để chống dùng lại token đồng thời
+    const consumed = await PasswordResetToken.findOneAndUpdate(
+      { _id: tokenDoc._id, usedAt: null },
+      { $set: { usedAt: new Date() } },
+      { new: true }
+    );
+    if (!consumed) {
+      return res.status(400).json({ message: 'Liên kết đặt lại mật khẩu đã được sử dụng.' });
+    }
+
+    if (user.password && user.password.startsWith('$2')) {
+      user.passwordHistory = [
+        { hash: user.password, coreHash: null, trigrams: [], changedAt: new Date() },
+        ...(Array.isArray(user.passwordHistory) ? user.passwordHistory : [])
+      ].slice(0, MAX_PASSWORD_HISTORY);
+    }
+
+    user.password = await bcrypt.hash(newPassword, 12);
+    user.passwordUpdatedAt = new Date();
+    // Thu hồi toàn bộ phiên đăng nhập cũ sau khi đặt lại mật khẩu
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    await user.save();
+
+    clearLoginFailures(req.ip, user.email);
+
+    recordSecurityEvent({
+      eventType: 'PASSWORD_RESET_COMPLETED',
+      severity: 'info',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      ip: req.ip,
+      method: 'POST',
+      path: '/api/account/reset-password',
+      statusCode: 200,
+      message: `Đặt lại mật khẩu thành công qua liên kết email xác thực và đã thu hồi toàn bộ phiên cũ (${user.email})`
+    });
+
+    return res.json({ message: 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới ngay bây giờ.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể đặt lại mật khẩu lúc này.' });
+  }
+};
+
+// POST /api/account/logout — thu hồi phiên JWT ở Backend & xoá cookie
+exports.logout = async (req, res) => {
+  try {
+    if (req.user && req.user.id) {
+      await User.findOneAndUpdate(
+        { id: req.user.id },
+        { $inc: { tokenVersion: 1 } }
+      ).catch(() => {});
+    }
+  } catch {}
   res.clearCookie('token', { ...cookieOptions(req), maxAge: undefined });
   return res.json({ message: 'Đã đăng xuất' });
 };

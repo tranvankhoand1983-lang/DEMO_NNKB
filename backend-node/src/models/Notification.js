@@ -14,7 +14,10 @@ const notificationSchema = new mongoose.Schema({
       'order_status',
       'order_cancelled',
       'order_refunded',
-      'review'
+      'review',
+      'promotion_new',
+      'promotion_expiring',
+      'product_new'
     ],
     required: true
   },
@@ -23,6 +26,9 @@ const notificationSchema = new mongoose.Schema({
   link: { type: String, required: true },
   conversationId: { type: String, default: null },
   orderId: { type: String, default: null },
+  promotionId: { type: Number, default: null, index: true },
+  productId: { type: Number, default: null, index: true },
+  imageUrl: { type: String, default: null },
   eventKey: { type: String, default: undefined },
   isRead: { type: Boolean, default: false, index: true },
   readAt: { type: Date, default: null },

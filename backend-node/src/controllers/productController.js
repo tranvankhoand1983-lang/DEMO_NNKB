@@ -1,6 +1,7 @@
 const Product = require('../models/Product');
 const Category = require('../models/Category');
 const Material = require('../models/Material');
+const { notifyNewProduct } = require('../utils/marketingNotificationService');
 
 const resolveCategory = async (dto) => {
   if (dto.categoryId) {
@@ -141,6 +142,10 @@ exports.createProduct = async (req, res) => {
       stockQuantity: totalStock,
       inStock: totalStock > 0
     });
+
+    // Tự động gửi thông báo sản phẩm mới cho khách hàng (chỉ khi sản phẩm công khai & có hàng)
+    await notifyNewProduct(product).catch((e) => console.error('[CreateProduct Notify Error]:', e.message));
+
     res.status(201).json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });

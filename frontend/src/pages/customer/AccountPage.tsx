@@ -95,11 +95,11 @@ const AccountPage: React.FC = () => {
 
     if (hasError) return;
 
-    // 2. Validate new password strength via regex (Admin >= 12 ký tự, User >= 8 ký tự, chặn mật khẩu quá đơn giản)
+    // 2. Validate new password strength via unified strong password policy (>= 12 chars, chặn mật khẩu phổ biến/đơn giản)
     const isAdmin = user.role === 'admin';
     const pwCheck = isAdmin
       ? authValidator.validateAdminPassword(newPassword)
-      : authValidator.validateUserPassword(newPassword);
+      : authValidator.validateNewPassword(newPassword, 'Mật khẩu mới');
     if (!pwCheck.success) {
       setNewPasswordError(pwCheck.message || 'Mật khẩu mới chưa đủ mạnh.');
       return;
@@ -130,6 +130,9 @@ const AccountPage: React.FC = () => {
         currentPassword,
         newPassword,
       });
+      if (response.data?.token) {
+        sessionStorage.setItem('token', response.data.token);
+      }
       setPasswordSuccess(response.data.message || 'Mật khẩu đã được thay đổi thành công.');
       setCurrentPassword('');
       setNewPassword('');
@@ -353,8 +356,8 @@ const AccountPage: React.FC = () => {
                     )}
                     {newPassword && !newPasswordError && (
                       <div className="account-form__pw-rules">
-                        <span className={newPassword.length >= (user.role === 'admin' ? 12 : 8) ? 'rule-pass' : 'rule-fail'}>
-                          ✓ Ít nhất {user.role === 'admin' ? 12 : 8} ký tự
+                        <span className={newPassword.length >= 12 ? 'rule-pass' : 'rule-fail'}>
+                          ✓ Ít nhất 12 ký tự
                         </span>
                         <span className={/[a-z]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Chữ cái thường</span>
                         <span className={/[A-Z]/.test(newPassword) ? 'rule-pass' : 'rule-fail'}>✓ Chữ cái hoa</span>

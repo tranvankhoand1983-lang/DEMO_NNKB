@@ -11,6 +11,32 @@ export const ADMIN_PASSWORD_REGEX =
 export const SIMPLE_PATTERN_REGEX =
   /(?:0123|1234|2345|3456|4567|5678|6789|9876|8765|7654|6543|5432|4321|3210|abcd|bcde|cdef|qwert|asdfg|zxcvb|password|iloveyou)/i;
 
+// Danh sách mật khẩu phổ biến / bị lộ đã biết
+export const COMMON_LEAKED_PASSWORDS = new Set([
+  'password@123',
+  'p@ssw0rd1234',
+  'p@ssword1234',
+  'p@ssw0rd!2024',
+  'p@ssw0rd!2025',
+  'p@ssw0rd!2026',
+  'welcome@2024!',
+  'welcome@2025!',
+  'welcome@2026!',
+  'admin@123456',
+  'admin@123456!',
+  'administrator@1',
+  'qwertyuiop@1',
+  'qwerty@12345',
+  'iloveyou@123',
+  '123456789@aa',
+  'aa123456789@',
+  'letmein@2025!',
+  'changeme@123!',
+  'velmora@1234',
+  'velmora@2025',
+  'velmora@2026',
+]);
+
 const LEET_MAP: Record<string, string> = {
   '0': 'o',
   '1': 'i',
@@ -98,6 +124,12 @@ const validatePasswordRules = (password: string, minLength: number, regex: RegEx
       message: `${label} quá đơn giản: không được chứa chuỗi dễ đoán như 1234, abcd, qwerty, password...`,
     };
   }
+  if (COMMON_LEAKED_PASSWORDS.has(password.toLowerCase())) {
+    return {
+      success: false,
+      message: `${label} nằm trong danh sách mật khẩu phổ biến/đã bị rò rỉ. Vui lòng chọn mật khẩu khác an toàn hơn!`,
+    };
+  }
   if (!regex.test(password)) {
     return {
       success: false,
@@ -110,6 +142,10 @@ const validatePasswordRules = (password: string, minLength: number, regex: RegEx
 export const authValidator = {
   validateUserPassword: (password: string) =>
     validatePasswordRules(password, 8, USER_PASSWORD_REGEX, 'Mật khẩu'),
+
+  // Chính sách mật khẩu mạnh thống nhất (>= 12 ký tự) cho đăng ký, đổi mật khẩu và đặt lại mật khẩu
+  validateNewPassword: (password: string, label = 'Mật khẩu') =>
+    validatePasswordRules(password, 12, ADMIN_PASSWORD_REGEX, label),
 
   validateAdminPassword: (password: string) =>
     validatePasswordRules(password, 12, ADMIN_PASSWORD_REGEX, 'Mật khẩu quản trị'),
@@ -190,7 +226,7 @@ export const authValidator = {
       return { success: false, message: 'Định dạng email không hợp lệ!' };
     }
 
-    const pwCheck = validatePasswordRules(password, 8, USER_PASSWORD_REGEX, 'Mật khẩu');
+    const pwCheck = validatePasswordRules(password, 12, ADMIN_PASSWORD_REGEX, 'Mật khẩu');
     if (!pwCheck.success) {
       return pwCheck;
     }
@@ -210,7 +246,7 @@ export const authValidator = {
       return { success: false, message: 'Email không hợp lệ!' };
     }
 
-    const pwCheck = validatePasswordRules(password, 8, USER_PASSWORD_REGEX, 'Mật khẩu');
+    const pwCheck = validatePasswordRules(password, 12, ADMIN_PASSWORD_REGEX, 'Mật khẩu');
     if (!pwCheck.success) {
       return pwCheck;
     }

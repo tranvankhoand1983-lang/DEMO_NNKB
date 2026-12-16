@@ -9,5 +9,6 @@ router.patch('/:id/read', protect, notificationController.markAsRead);
 
 router.get('/email-logs', protect, authorize('admin', 'staff'), notificationController.getEmailLogs);
 router.post('/email-logs/retry', protect, authorize('admin'), notificationController.triggerEmailRetry);
+router.post('/check-expiring-vouchers', protect, authorize('admin'), notificationController.triggerExpiringVoucherCheck);
 
 module.exports = router;

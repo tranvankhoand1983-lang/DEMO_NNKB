@@ -23,7 +23,9 @@ exports.createService = async (req, res) => {
   try {
     const maxS = await Service.findOne().sort({ id: -1 });
     const newId = maxS ? maxS.id + 1 : 1;
-    const s = await Service.create({ ...req.body, id: newId });
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ message: 'Tên dịch vụ không được để trống' });
+    const s = await Service.create({ name, id: newId });
     res.status(201).json(s);
   } catch (err) {
     res.status(400).json({ message: err.message });

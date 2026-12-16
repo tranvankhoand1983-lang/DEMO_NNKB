@@ -139,6 +139,9 @@ exports.toggleStatus = async (req, res) => {
     const user = await User.findOne({ id: req.params.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
     user.isActive = !user.isActive;
+    if (!user.isActive) {
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+    }
     await user.save();
     res.json({ isActive: user.isActive });
   } catch (err) {

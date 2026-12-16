@@ -160,6 +160,9 @@ const SecurityCenter: React.FC = () => {
     setBusy(true);
     try {
       const res = await api.post('/security/admin-password', { currentPassword, newPassword });
+      if (res.data?.token) {
+        sessionStorage.setItem('token', res.data.token);
+      }
       setMsg({ type: 'success', text: res.data.message });
       setCurrentPassword('');
       setNewPassword('');

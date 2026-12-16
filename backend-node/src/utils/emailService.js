@@ -267,6 +267,41 @@ const sendOrderEventEmail = async ({ customer, orderSnapshot, conversationId, ev
   });
 };
 
+// Gửi email chứa liên kết đặt lại mật khẩu dùng 1 lần (hiệu lực 15 phút, KHÔNG bao giờ gửi mật khẩu thô qua email)
+const sendPasswordResetEmail = async ({ user, resetToken, tokenId }) => {
+  if (!user || !user.email || !resetToken) return { skipped: true };
+  const baseUrl = getFrontendBaseUrl();
+  const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
+  const customerName = user.fullName || user.name || 'Quý khách';
+
+  const subject = 'VELMORA - Yêu cầu đặt lại mật khẩu tài khoản';
+  const htmlBody = wrapEmailHtml({
+    title: 'Đặt lại mật khẩu tài khoản VELMORA',
+    greeting: `Xin chào <strong>${escapeHtml(customerName)}</strong>,`,
+    bodyHtml: `
+      <p>Chúng tôi vừa nhận được yêu cầu đặt lại mật khẩu cho tài khoản <strong>${escapeHtml(user.email)}</strong>.</p>
+      <p>Vui lòng nhấn nút bên dưới để thiết lập mật khẩu mới. Liên kết này chỉ <strong>sử dụng một lần</strong> và sẽ <strong>hết hạn sau 15 phút</strong>:</p>
+      <p style="margin-top:14px;font-size:13px;color:#777;">Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua email này — mật khẩu hiện tại của bạn vẫn an toàn và không bị thay đổi.</p>
+    `,
+    ctaLabel: 'Đặt Lại Mật Khẩu',
+    ctaUrl: resetUrl,
+    footerNote: 'Vì lý do bảo mật, VELMORA không bao giờ gửi mật khẩu qua email. Không chia sẻ liên kết đặt lại mật khẩu này cho bất kỳ ai.'
+  });
+
+  const textBody = `Xin chào ${customerName},\nBạn vừa yêu cầu đặt lại mật khẩu cho tài khoản VELMORA (${user.email}).\nTruy cập liên kết sau trong vòng 15 phút (dùng 1 lần) để đặt mật khẩu mới:\n${resetUrl}\nNếu bạn không yêu cầu, vui lòng bỏ qua email này.`;
+
+  return sendTrackedEmail({
+    recipientEmail: user.email,
+    recipientUserId: user.id,
+    emailType: 'password_reset',
+    subject,
+    htmlBody,
+    textBody,
+    referenceId: tokenId,
+    eventKey: `email:password_reset:${tokenId}`
+  });
+};
+
 // Thử gửi lại các email từng thất bại (tối đa 3 lần)
 const retryFailedEmails = async () => {
   if (!isSmtpConfigured()) return { retried: 0, succeeded: 0 };
@@ -308,5 +343,6 @@ module.exports = {
   sendTrackedEmail,
   sendStoreChatReplyEmail,
   sendOrderEventEmail,
+  sendPasswordResetEmail,
   retryFailedEmails
 };

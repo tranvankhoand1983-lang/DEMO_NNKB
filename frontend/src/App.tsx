@@ -25,6 +25,7 @@ import CheckoutSuccess from './pages/customer/CheckoutSuccess';
 import FavoritesPage from './pages/customer/FavoritesPage';
 import OrdersPage from './pages/customer/OrdersPage';
 import MessagesPage from './pages/customer/MessagesPage';
+import ResetPasswordPage from './pages/customer/ResetPasswordPage';
 import AccountPage from './pages/customer/AccountPage';
 import ContactPage from './pages/customer/ContactPage';
 import Blog from './pages/customer/Blog';
@@ -103,6 +104,7 @@ function AppContent() {
               <Route path="/checkout/success" element={<CheckoutSuccess />} />
               <Route path="/orders" element={<OrdersPage />} />
               <Route path="/messages" element={<MessagesPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/favorites" element={<FavoritesPage />} />
               <Route path="/account" element={<AccountPage />} />
               <Route path="/contact" element={<ContactPage />} />

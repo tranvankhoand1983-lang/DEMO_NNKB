@@ -23,7 +23,9 @@ exports.createSupplier = async (req, res) => {
   try {
     const maxS = await Supplier.findOne().sort({ id: -1 });
     const newId = maxS ? maxS.id + 1 : 1;
-    const s = await Supplier.create({ ...req.body, id: newId });
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ message: 'Tên nhà cung cấp không được để trống' });
+    const s = await Supplier.create({ name, id: newId });
     res.status(201).json(s);
   } catch (err) {
     res.status(400).json({ message: err.message });

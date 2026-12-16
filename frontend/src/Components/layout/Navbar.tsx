@@ -4,7 +4,9 @@ import { useCart } from '../../store/CartContext';
 import { useAuth } from '../../store/AuthContext';
 import { useVouchers } from '../../store/VoucherContext';
 import { useFavorites } from '../../store/FavoritesContext';
-import { useMessaging } from '../../store/MessagingContext';
+import { useMessaging, SystemNotification } from '../../store/MessagingContext';
+import { useNotification } from '../../store/NotificationContext';
+import api from '../../services/api';
 import './Navbar.css';
 
 const Navbar: React.FC = () => {
@@ -18,13 +20,16 @@ const Navbar: React.FC = () => {
   const { user, isAuthenticated, openAuth, logout } = useAuth();
   const { openVoucher } = useVouchers();
   const { favorites } = useFavorites();
+  const { showNotification } = useNotification();
   const {
     unreadMessages,
     unreadNotifications,
     notifications,
     markNotificationRead,
-    markAllNotificationsRead
+    markAllNotificationsRead,
+    notifyVoucherChanged
   } = useMessaging();
+  const [voucherBusyId, setVoucherBusyId] = useState<number | null>(null);
   const navigate = useNavigate();
   const searchRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -52,6 +57,37 @@ const Navbar: React.FC = () => {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const handleToggleVoucherFromNotif = async (e: React.MouseEvent, promoId: number, currentlySaved: boolean) => {
+    e.stopPropagation();
+    if (voucherBusyId === promoId) return;
+    setVoucherBusyId(promoId);
+    try {
+      if (currentlySaved) {
+        await api.delete(`/promotions/save/${promoId}`);
+        showNotification('Đã bỏ lưu mã ưu đãi.', 'info');
+      } else {
+        await api.post(`/promotions/save/${promoId}`);
+        showNotification('Đã lưu mã ưu đãi vào Ưu đãi của tôi!', 'success');
+      }
+      notifyVoucherChanged();
+    } catch (err: any) {
+      showNotification(err.response?.data?.message || 'Không thể cập nhật trạng thái mã ưu đãi.', 'error');
+    } finally {
+      setVoucherBusyId(null);
+    }
+  };
+
+  const handleNotificationClick = async (n: SystemNotification) => {
+    if (!n.isRead) await markNotificationRead(n.id);
+    setNotifOpen(false);
+    if (n.type === 'promotion_new' || n.type === 'promotion_expiring') {
+      const targetTab = n.promotionMeta?.isSaved ? 'mine' : 'available';
+      openVoucher(targetTab, n.promotionId || null);
+      return;
+    }
+    navigate(n.link || '/messages');
+  };
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,29 +216,89 @@ const Navbar: React.FC = () => {
                         {notifications.length === 0 ? (
                           <div className="navbar__notif-empty">Chưa có thông báo nào.</div>
                         ) : (
-                          notifications.map((n) => (
-                            <button
-                              key={n.id}
-                              type="button"
-                              className={`navbar__notif-item ${!n.isRead ? 'unread' : ''}`}
-                              onClick={async () => {
-                                if (!n.isRead) await markNotificationRead(n.id);
-                                setNotifOpen(false);
-                                navigate(n.link || '/messages');
-                              }}
-                            >
-                              <div className="navbar__notif-title">{n.title}</div>
-                              <div className="navbar__notif-msg">{n.message}</div>
-                              <div className="navbar__notif-time">
-                                {new Date(n.createdAt).toLocaleString('vi-VN', {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                  day: '2-digit',
-                                  month: '2-digit'
-                                })}
+                          notifications.map((n) => {
+                            const pm = n.promotionMeta;
+                            const isPromoNotif = (n.type === 'promotion_new' || n.type === 'promotion_expiring') && pm;
+                            const promoUnavailable = pm && (pm.isDeleted || !pm.isActive || pm.isExpired || pm.isOutOfStock);
+
+                            return (
+                              <div
+                                key={n.id}
+                                role="button"
+                                tabIndex={0}
+                                className={`navbar__notif-item ${!n.isRead ? 'unread' : ''}`}
+                                onClick={() => handleNotificationClick(n)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleNotificationClick(n);
+                                }}
+                              >
+                                <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+                                  {n.imageUrl && (
+                                    <img
+                                      src={n.imageUrl}
+                                      alt=""
+                                      style={{
+                                        width: '44px',
+                                        height: '44px',
+                                        borderRadius: '4px',
+                                        objectFit: 'cover',
+                                        flexShrink: 0,
+                                        border: '1px solid #eee'
+                                      }}
+                                    />
+                                  )}
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div className="navbar__notif-title">{n.title}</div>
+                                    <div className="navbar__notif-msg">{n.message}</div>
+
+                                    {isPromoNotif && (
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '6px' }}>
+                                        {pm.isUsed ? (
+                                          <span style={{ fontSize: '11px', color: '#888', fontWeight: 600 }}>Đã sử dụng</span>
+                                        ) : promoUnavailable ? (
+                                          <span style={{ fontSize: '11px', color: '#c0392b', fontWeight: 600 }}>
+                                            {pm.isDeleted ? 'Ưu đãi đã xóa' : !pm.isActive ? 'Đã vô hiệu hóa' : pm.isExpired ? 'Đã hết hạn' : 'Đã hết lượt'}
+                                          </span>
+                                        ) : (
+                                          <>
+                                            <span style={{ fontSize: '11px', color: pm.isSaved ? '#1e8449' : '#a88749', fontWeight: 600 }}>
+                                              {pm.isSaved ? '✓ Đã lưu trong Ưu đãi của tôi' : 'Chưa lưu'}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              disabled={voucherBusyId === pm.id}
+                                              onClick={(e) => handleToggleVoucherFromNotif(e, pm.id, pm.isSaved)}
+                                              style={{
+                                                fontSize: '11px',
+                                                padding: '3px 9px',
+                                                borderRadius: '4px',
+                                                cursor: 'pointer',
+                                                fontWeight: 600,
+                                                border: pm.isSaved ? '1px solid #e6b0aa' : '1px solid #c9a96e',
+                                                background: pm.isSaved ? '#fff' : '#1c1b19',
+                                                color: pm.isSaved ? '#c0392b' : '#fff'
+                                              }}
+                                            >
+                                              {voucherBusyId === pm.id ? '...' : pm.isSaved ? 'Bỏ lưu' : 'Lưu mã'}
+                                            </button>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    <div className="navbar__notif-time">
+                                      {new Date(n.createdAt).toLocaleString('vi-VN', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        day: '2-digit',
+                                        month: '2-digit'
+                                      })}
+                                    </div>
+                                  </div>
+                                </div>
                               </div>
-                            </button>
-                          ))
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -218,7 +314,7 @@ const Navbar: React.FC = () => {
               {favorites.length > 0 && <span className="navbar__cart-badge">{favorites.length}</span>}
             </Link>
 
-            <button className="navbar__icon-btn navbar__voucher-btn" onClick={openVoucher} aria-label="Voucher">
+            <button className="navbar__icon-btn navbar__voucher-btn" onClick={() => openVoucher('available')} aria-label="Voucher">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
               </svg>

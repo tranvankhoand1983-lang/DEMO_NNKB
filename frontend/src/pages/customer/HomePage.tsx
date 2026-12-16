@@ -95,8 +95,16 @@ const HomePage: React.FC = () => {
         </div>
         <div className="hero__content">
           {currentBanner.subtitle && <p className="hero__subtitle">{currentBanner.subtitle}</p>}
-          <h1 className="hero__title" dangerouslySetInnerHTML={{ __html: (currentBanner.title || '').replace(/\\r\\n/g, '<br />').replace(/\n/g, '<br />') }} />
-          <p className="hero__desc" dangerouslySetInnerHTML={{ __html: (currentBanner.description || '').replace(/\\r\\n/g, '<br />').replace(/\n/g, '<br />') }} />
+          <h1 className="hero__title">
+            {(currentBanner.title || '').split(/\\r\\n|\r?\n/).map((line: string, i: number, arr: string[]) => (
+              <React.Fragment key={i}>{line}{i < arr.length - 1 && <br />}</React.Fragment>
+            ))}
+          </h1>
+          <p className="hero__desc">
+            {(currentBanner.description || '').split(/\\r\\n|\r?\n/).map((line: string, i: number, arr: string[]) => (
+              <React.Fragment key={i}>{line}{i < arr.length - 1 && <br />}</React.Fragment>
+            ))}
+          </p>
           <div className="hero__actions">
             <Link to="/products" className="btn-primary hero__cta">
               Khám Phá Ngay

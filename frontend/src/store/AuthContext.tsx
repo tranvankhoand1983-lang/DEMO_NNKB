@@ -1,12 +1,21 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 import { User } from '../types';
 import api from '../services/api';
 import { authValidator } from '../services/authValidator';
+import { disconnectChatSocket } from '../services/socket';
+
+export interface CaptchaChallenge {
+  captchaId: string;
+  imageDataUrl: string;
+  expiresInSeconds?: number;
+}
 
 export interface AuthActionResult {
   success: boolean;
   requires2FA?: boolean;
   requiresPasswordChange?: boolean;
+  requiresCaptcha?: boolean;
+  captcha?: CaptchaChallenge;
   tempToken?: string;
   passwordAgeDays?: number;
   maxAgeDays?: number;
@@ -21,7 +30,12 @@ interface AuthContextType {
   authTab: 'login' | 'register';
   openAuth: (tab?: 'login' | 'register') => void;
   closeAuth: () => void;
-  login: (email: string, password: string, otpCode?: string) => Promise<AuthActionResult>;
+  login: (
+    email: string,
+    password: string,
+    otpCode?: string,
+    captcha?: { captchaId: string; captchaAnswer: string }
+  ) => Promise<AuthActionResult>;
   completeForcePasswordChange: (
     tempToken: string,
     currentPassword: string,
@@ -39,24 +53,36 @@ const extractApiError = (err: any, fallback: string): string => {
   const data = err?.response?.data;
   if (typeof data === 'string' && data.trim()) return data;
   if (data && typeof data.message === 'string' && data.message.trim()) return data.message;
+  if (err?.code === 'ERR_NETWORK' || !err?.response) {
+    return 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra kết nối mạng và thử lại.';
+  }
   return fallback;
 };
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(() => {
-    const saved = sessionStorage.getItem('user');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = sessionStorage.getItem('user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const inFlightRef = useRef(false);
 
-  const openAuth = (tab: 'login' | 'register' = 'login') => {
+  // Ổn định tham chiếu hàm bằng useCallback để KHÔNG kích hoạt lại useEffect gây kẹt modal
+  const openAuth = useCallback((tab: 'login' | 'register' = 'login') => {
     setAuthTab(tab);
     setIsAuthOpen(true);
-  };
-  const closeAuth = () => setIsAuthOpen(false);
+  }, []);
 
-  const persistSession = (token: string, userData: any, provider: 'email' | 'google' = 'email') => {
+  const closeAuth = useCallback(() => {
+    setIsAuthOpen(false);
+  }, []);
+
+  const persistSession = useCallback((token: string, userData: any, provider: 'email' | 'google' = 'email') => {
     const userName = userData.name || userData.fullName || (provider === 'google' ? 'Google User' : 'User');
     const role = userData.role ? (userData.role.toLowerCase() as 'admin' | 'customer') : 'customer';
     const formattedUser: User = {
@@ -74,120 +100,169 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(formattedUser);
     sessionStorage.setItem('user', JSON.stringify(formattedUser));
     sessionStorage.setItem('token', token);
-    closeAuth();
+    setIsAuthOpen(false);
     return formattedUser;
-  };
+  }, []);
 
-  const login = async (email: string, password: string, otpCode?: string): Promise<AuthActionResult> => {
-    const validation = authValidator.validateLogin(email, password);
-    if (!validation.success) {
-      return { success: false, message: validation.message };
-    }
-
-    try {
-      const response = await api.post('/account/login', otpCode ? { email, password, otpCode } : { email, password });
-      if (response.data?.requires2FA) {
-        return { success: false, requires2FA: true, message: response.data.message };
+  const login = useCallback(
+    async (
+      email: string,
+      password: string,
+      otpCode?: string,
+      captcha?: { captchaId: string; captchaAnswer: string }
+    ): Promise<AuthActionResult> => {
+      if (inFlightRef.current) {
+        return { success: false, message: 'Đang xử lý yêu cầu đăng nhập, vui lòng đợi...' };
       }
-      if (response.data?.requiresPasswordChange) {
+
+      const validation = authValidator.validateLogin(email, password);
+      if (!validation.success) {
+        return { success: false, message: validation.message };
+      }
+
+      inFlightRef.current = true;
+      try {
+        const payload: any = { email: email.trim(), password };
+        if (otpCode) payload.otpCode = otpCode;
+        if (captcha?.captchaId && captcha?.captchaAnswer) {
+          payload.captchaId = captcha.captchaId;
+          payload.captchaAnswer = captcha.captchaAnswer;
+        }
+
+        const response = await api.post('/account/login', payload);
+        if (response.data?.requires2FA) {
+          return { success: false, requires2FA: true, message: response.data.message };
+        }
+        if (response.data?.requiresPasswordChange) {
+          return {
+            success: false,
+            requiresPasswordChange: true,
+            tempToken: response.data.tempToken,
+            passwordAgeDays: response.data.passwordAgeDays,
+            maxAgeDays: response.data.maxAgeDays || 30,
+            message: response.data.message,
+          };
+        }
+        const { token, user: userData } = response.data;
+        const formattedUser = persistSession(token, userData, 'email');
+        return { success: true, role: formattedUser.role };
+      } catch (err: any) {
+        const data = err?.response?.data;
         return {
           success: false,
-          requiresPasswordChange: true,
-          tempToken: response.data.tempToken,
-          passwordAgeDays: response.data.passwordAgeDays,
-          maxAgeDays: response.data.maxAgeDays || 30,
-          message: response.data.message,
+          requiresCaptcha: Boolean(data?.requiresCaptcha),
+          captcha: data?.captcha,
+          message: extractApiError(err, 'Email hoặc mật khẩu không đúng.'),
         };
+      } finally {
+        inFlightRef.current = false;
       }
-      const { token, user: userData } = response.data;
-      const formattedUser = persistSession(token, userData, 'email');
-      return { success: true, role: formattedUser.role };
-    } catch (err: any) {
-      console.error('Login error:', err);
-      return {
-        success: false,
-        message: extractApiError(err, 'Email hoặc mật khẩu không đúng.'),
-      };
-    }
-  };
+    },
+    [persistSession]
+  );
 
-  const completeForcePasswordChange = async (
-    tempToken: string,
-    currentPassword: string,
-    newPassword: string
-  ): Promise<AuthActionResult> => {
-    const pwCheck = authValidator.validateAdminPassword(newPassword);
-    if (!pwCheck.success) {
-      return { success: false, message: pwCheck.message };
-    }
-    const simCheck = authValidator.checkPasswordSimilarity(currentPassword, newPassword);
-    if (simCheck.tooSimilar) {
-      return { success: false, message: simCheck.message };
-    }
+  const completeForcePasswordChange = useCallback(
+    async (tempToken: string, currentPassword: string, newPassword: string): Promise<AuthActionResult> => {
+      if (inFlightRef.current) {
+        return { success: false, message: 'Đang xử lý yêu cầu, vui lòng đợi...' };
+      }
+      const pwCheck = authValidator.validateAdminPassword(newPassword);
+      if (!pwCheck.success) {
+        return { success: false, message: pwCheck.message };
+      }
+      const simCheck = authValidator.checkPasswordSimilarity(currentPassword, newPassword);
+      if (simCheck.tooSimilar) {
+        return { success: false, message: simCheck.message };
+      }
 
-    try {
-      const response = await api.post('/account/force-change-password', {
-        tempToken,
-        currentPassword,
-        newPassword,
-      });
-      const { token, user: userData } = response.data;
-      const formattedUser = persistSession(token, userData, 'email');
-      return { success: true, role: formattedUser.role };
-    } catch (err: any) {
-      return {
-        success: false,
-        message: extractApiError(err, 'Không thể cập nhật mật khẩu mới. Vui lòng thử lại.'),
-      };
-    }
-  };
+      inFlightRef.current = true;
+      try {
+        const response = await api.post('/account/force-change-password', {
+          tempToken,
+          currentPassword,
+          newPassword,
+        });
+        const { token, user: userData } = response.data;
+        const formattedUser = persistSession(token, userData, 'email');
+        return { success: true, role: formattedUser.role };
+      } catch (err: any) {
+        return {
+          success: false,
+          message: extractApiError(err, 'Không thể cập nhật mật khẩu mới. Vui lòng thử lại.'),
+        };
+      } finally {
+        inFlightRef.current = false;
+      }
+    },
+    [persistSession]
+  );
 
-  const loginWithGoogle = async (token: string): Promise<boolean> => {
-    try {
-      const response = await api.post('/account/google-login', { token });
-      const { token: jwtToken, user: userData } = response.data;
-      persistSession(jwtToken, userData, 'google');
-      return true;
-    } catch (err) {
-      console.error('Google login error:', err);
-      return false;
-    }
-  };
+  const loginWithGoogle = useCallback(
+    async (token: string): Promise<boolean> => {
+      if (inFlightRef.current) return false;
+      inFlightRef.current = true;
+      try {
+        const response = await api.post('/account/google-login', { token });
+        const { token: jwtToken, user: userData } = response.data;
+        persistSession(jwtToken, userData, 'google');
+        return true;
+      } catch (err) {
+        console.error('Google login error:', err);
+        return false;
+      } finally {
+        inFlightRef.current = false;
+      }
+    },
+    [persistSession]
+  );
 
-  const register = async (name: string, email: string, password: string): Promise<AuthActionResult> => {
-    const validation = authValidator.validateRegister({ name, email, password, confirmPassword: password });
-    if (!validation.success) {
-      return { success: false, message: validation.message };
-    }
+  const register = useCallback(
+    async (name: string, email: string, password: string): Promise<AuthActionResult> => {
+      if (inFlightRef.current) {
+        return { success: false, message: 'Đang xử lý yêu cầu đăng ký, vui lòng đợi...' };
+      }
+      const validation = authValidator.validateRegister({ name, email, password, confirmPassword: password });
+      if (!validation.success) {
+        return { success: false, message: validation.message };
+      }
 
-    try {
-      const response = await api.post('/account/register', { fullName: name, email, password });
-      const { token, user: userData } = response.data;
-      const formattedUser = persistSession(token, userData, 'email');
-      return { success: true, role: formattedUser.role };
-    } catch (err: any) {
-      console.error('Register error:', err);
-      return {
-        success: false,
-        message: extractApiError(err, 'Email đã được đăng ký hoặc thông tin không hợp lệ.'),
-      };
-    }
-  };
+      inFlightRef.current = true;
+      try {
+        const response = await api.post('/account/register', { fullName: name.trim(), email: email.trim(), password });
+        const { token, user: userData } = response.data;
+        const formattedUser = persistSession(token, userData, 'email');
+        return { success: true, role: formattedUser.role };
+      } catch (err: any) {
+        return {
+          success: false,
+          message: extractApiError(err, 'Email đã được đăng ký hoặc thông tin không hợp lệ.'),
+        };
+      } finally {
+        inFlightRef.current = false;
+      }
+    },
+    [persistSession]
+  );
 
-  const updateUser = (data: Partial<Pick<User, 'name' | 'email'>>) => {
-    if (!user) return;
-    const updated = { ...user, ...data };
-    setUser(updated);
-    sessionStorage.setItem('user', JSON.stringify(updated));
-  };
+  const updateUser = useCallback((data: Partial<Pick<User, 'name' | 'email'>>) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, ...data };
+      sessionStorage.setItem('user', JSON.stringify(updated));
+      return updated;
+    });
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
+    // Thu hồi phiên JWT ở Backend trước khi xóa token khỏi client
     api.post('/account/logout').catch(() => {});
+    disconnectChatSocket();
     setUser(null);
+    setIsAuthOpen(false);
     sessionStorage.removeItem('user');
     sessionStorage.removeItem('token');
     sessionStorage.removeItem('velmora_post_login_redirect');
-  };
+  }, []);
 
   return (
     <AuthContext.Provider

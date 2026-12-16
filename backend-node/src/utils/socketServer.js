@@ -22,7 +22,7 @@ const initSocketServer = (httpServer, allowedOrigins = []) => {
     cors: {
       origin: (origin, cb) => {
         if (!origin) return cb(null, true);
-        if (allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(origin)) {
+        if (allowedOrigins.includes(origin) || /^https:\/\/([a-z0-9-]+\.)?velmora-jewelry\.pages\.dev$/i.test(origin)) {
           return cb(null, true);
         }
         return cb(new Error('Unauthorized Socket origin'));
@@ -49,6 +49,9 @@ const initSocketServer = (httpServer, allowedOrigins = []) => {
       const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password -passwordHistory -twoFactorSecret');
       if (!user || user.isActive === false) {
         return next(new Error('Unauthorized: user not active'));
+      }
+      if (typeof decoded.tv === 'number' && decoded.tv !== (user.tokenVersion || 0)) {
+        return next(new Error('Unauthorized: session revoked'));
       }
       socket.user = {
         id: user.id,

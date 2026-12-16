@@ -57,9 +57,12 @@ const preventNoSqlInjection = (req, res, next) => {
 };
 
 // 2. Chống Brute-force dò mật khẩu vào API đăng nhập / đăng ký
+// Chỉ tính các lượt thất bại (skipSuccessfulRequests: true) để người dùng đăng nhập hợp lệ không bị khóa oan;
+// sau 3 lần sai -> kích hoạt CAPTCHA Backend, quá 20 lần thất bại trong 15 phút -> chặn tạm thời 429.
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 20,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   handler: (req, res) => {
@@ -98,6 +101,50 @@ const apiLimiter = rateLimit({
     return res.status(429).json({
       status: 'error',
       message: 'Hệ thống đang quá tải yêu cầu từ địa chỉ mạng của bạn. Vui lòng thử lại sau ít phút!'
+    });
+  }
+});
+
+// Giới hạn tần suất yêu cầu Quên mật khẩu (chống spam email reset)
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn yêu cầu đặt lại mật khẩu (chống spam email)'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau 15 phút.'
+    });
+  }
+});
+
+// Giới hạn tần suất gửi mật khẩu mới khi đặt lại (tách riêng khỏi giới hạn gửi email)
+const resetPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn số lần thử đặt lại mật khẩu'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã thử đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau 15 phút.'
     });
   }
 });
@@ -196,6 +243,8 @@ module.exports = {
   preventNoSqlInjection,
   authLimiter,
   apiLimiter,
+  forgotPasswordLimiter,
+  resetPasswordLimiter,
   sanitizeXSS,
   auditAdminActions,
   verifyPayOSSignature

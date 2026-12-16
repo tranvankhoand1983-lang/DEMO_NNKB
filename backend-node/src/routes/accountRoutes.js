@@ -1,15 +1,19 @@
 const express = require('express');
 const router = express.Router();
 const accountController = require('../controllers/accountController');
-const { protect } = require('../middlewares/authMiddleware');
+const { protect, optionalAuth } = require('../middlewares/authMiddleware');
+const { forgotPasswordLimiter, resetPasswordLimiter } = require('../middlewares/securityMiddleware');
 
+router.get('/captcha', accountController.getCaptcha);
 router.post('/register', accountController.register);
 router.post('/login', accountController.login);
 router.post('/force-change-password', accountController.forceChangePassword);
 router.post('/google-login', accountController.googleLogin);
-router.post('/logout', accountController.logout);
+router.post('/logout', optionalAuth, accountController.logout);
 router.put('/change-password', protect, accountController.changePassword);
 router.post('/change-password', protect, accountController.changePassword);
-router.post('/forgot-password', accountController.forgotPassword);
+router.post('/forgot-password', forgotPasswordLimiter, accountController.forgotPassword);
+router.get('/reset-password/verify', accountController.verifyResetToken);
+router.post('/reset-password', resetPasswordLimiter, accountController.resetPassword);
 
 module.exports = router;

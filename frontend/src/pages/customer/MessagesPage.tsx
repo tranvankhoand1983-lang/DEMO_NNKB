@@ -29,13 +29,19 @@ const MessagesPage: React.FC = () => {
   const [attachedSize, setAttachedSize] = useState<string>('');
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const hasAutoOpenedAuthRef = useRef(false);
   const convIdParam = searchParams.get('conversation') || '';
   const productIdParam = searchParams.get('productId') || '';
   const sizeParam = searchParams.get('size') || '';
 
-  // Nếu mở từ email hoặc liên kết trực tiếp khi chưa đăng nhập -> lưu đường dẫn đích và mở modal đăng nhập
+  // Chỉ tự mở modal đăng nhập ĐÚNG 1 LẦN khi vào /messages mà chưa đăng nhập (không bao giờ khóa nút X hay tab Đăng ký)
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (isAuthenticated) {
+      hasAutoOpenedAuthRef.current = false;
+      return;
+    }
+    if (!hasAutoOpenedAuthRef.current) {
+      hasAutoOpenedAuthRef.current = true;
       setPostLoginRedirect(location.pathname + location.search);
       openAuth('login');
     }

@@ -19,11 +19,19 @@ exports.getActiveBanner = async (req, res) => {
   }
 };
 
+const pickBannerFields = (body = {}) => {
+  const out = {};
+  for (const k of ['imageUrl', 'subtitle', 'title', 'description', 'isActive']) {
+    if (body[k] !== undefined) out[k] = body[k];
+  }
+  return out;
+};
+
 exports.createBanner = async (req, res) => {
   try {
     const maxB = await Banner.findOne().sort({ id: -1 });
     const newId = maxB ? maxB.id + 1 : 1;
-    const banner = await Banner.create({ ...req.body, id: newId });
+    const banner = await Banner.create({ ...pickBannerFields(req.body), id: newId });
     res.status(201).json(banner);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -32,7 +40,11 @@ exports.createBanner = async (req, res) => {
 
 exports.updateBanner = async (req, res) => {
   try {
-    const banner = await Banner.findOneAndUpdate({ id: Number(req.params.id) }, req.body, { new: true });
+    const banner = await Banner.findOneAndUpdate(
+      { id: Number(req.params.id) },
+      pickBannerFields(req.body),
+      { new: true }
+    );
     if (!banner) return res.status(404).json({ message: 'Không tìm thấy banner' });
     res.json(banner);
   } catch (err) {

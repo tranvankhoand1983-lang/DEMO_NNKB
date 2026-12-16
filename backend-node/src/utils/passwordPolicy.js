@@ -19,6 +19,32 @@ const ADMIN_PASSWORD_REGEX = /^(?!.*(.)\1{3})(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*
 // Chặn các chuỗi quá đơn giản / dễ đoán phổ biến
 const SIMPLE_PATTERN_REGEX = /(?:0123|1234|2345|3456|4567|5678|6789|9876|8765|7654|6543|5432|4321|3210|abcd|bcde|cdef|qwert|asdfg|zxcvb|password|iloveyou)/i;
 
+// Danh sách mật khẩu phổ biến / bị rò rỉ đã biết (case-insensitive)
+const COMMON_LEAKED_PASSWORDS = new Set([
+  'password@123',
+  'p@ssw0rd1234',
+  'p@ssword1234',
+  'p@ssw0rd!2024',
+  'p@ssw0rd!2025',
+  'p@ssw0rd!2026',
+  'welcome@2024!',
+  'welcome@2025!',
+  'welcome@2026!',
+  'admin@123456',
+  'admin@123456!',
+  'administrator@1',
+  'qwertyuiop@1',
+  'qwerty@12345',
+  'iloveyou@123',
+  '123456789@aa',
+  'aa123456789@',
+  'letmein@2025!',
+  'changeme@123!',
+  'velmora@1234',
+  'velmora@2025',
+  'velmora@2026'
+]);
+
 const LEET_MAP = {
   '0': 'o',
   '1': 'i',
@@ -75,6 +101,12 @@ const validatePasswordByRules = (password, minLength, regex, label) => {
       message: `${label} quá đơn giản: không được chứa chuỗi dễ đoán như 1234, abcd, qwerty, password...`
     };
   }
+  if (COMMON_LEAKED_PASSWORDS.has(password.toLowerCase())) {
+    return {
+      valid: false,
+      message: `${label} nằm trong danh sách mật khẩu phổ biến/đã bị rò rỉ. Vui lòng chọn mật khẩu khác an toàn hơn.`
+    };
+  }
   if (!regex.test(password)) {
     return {
       valid: false,
@@ -84,8 +116,13 @@ const validatePasswordByRules = (password, minLength, regex, label) => {
   return { valid: true, message: '' };
 };
 
+// Kiểm tra mật khẩu khi đăng nhập (tối thiểu 8 ký tự để tương thích tài khoản cũ nhưng vẫn chặn mật khẩu yếu/đơn giản)
 const validateUserPassword = (password) =>
   validatePasswordByRules(password, 8, USER_PASSWORD_REGEX, 'Mật khẩu');
+
+// Chính sách mật khẩu thống nhất cho đăng ký mới, đổi mật khẩu và đặt lại mật khẩu (tối thiểu 12 ký tự)
+const validateNewPassword = (password, label = 'Mật khẩu') =>
+  validatePasswordByRules(password, 12, ADMIN_PASSWORD_REGEX, label);
 
 const validateAdminPassword = (password) =>
   validatePasswordByRules(password, 12, ADMIN_PASSWORD_REGEX, 'Mật khẩu quản trị');
@@ -340,7 +377,9 @@ module.exports = {
   USER_PASSWORD_REGEX,
   ADMIN_PASSWORD_REGEX,
   SIMPLE_PATTERN_REGEX,
+  COMMON_LEAKED_PASSWORDS,
   validateUserPassword,
+  validateNewPassword,
   validateAdminPassword,
   checkPasswordSimilarity,
   buildPasswordHistoryEntry,

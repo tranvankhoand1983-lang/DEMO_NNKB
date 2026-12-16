@@ -3,6 +3,22 @@ import api from '../services/api';
 import { getChatSocket, disconnectChatSocket } from '../services/socket';
 import { useAuth } from './AuthContext';
 
+export interface PromotionMeta {
+  id: number;
+  code?: string;
+  name?: string;
+  discount?: number;
+  endDate?: string | null;
+  minOrderAmount?: number;
+  isDeleted: boolean;
+  isActive: boolean;
+  isExpired: boolean;
+  isOutOfStock?: boolean;
+  isSaved: boolean;
+  isUsed: boolean;
+  canSave: boolean;
+}
+
 export interface SystemNotification {
   id: string;
   recipientId: string;
@@ -13,6 +29,10 @@ export interface SystemNotification {
   link: string;
   conversationId?: string | null;
   orderId?: string | null;
+  promotionId?: number | null;
+  productId?: number | null;
+  imageUrl?: string | null;
+  promotionMeta?: PromotionMeta;
   isRead: boolean;
   createdAt: string;
 }
@@ -27,6 +47,8 @@ interface MessagingContextType {
   storeUnreadMessages: number;
   storeUnreadNotifications: number;
   storeNotifications: SystemNotification[];
+  voucherVersion: number;
+  notifyVoucherChanged: () => void;
   refreshAll: () => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: (scope?: 'customer' | 'store') => Promise<void>;
@@ -61,6 +83,7 @@ export const MessagingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [storeUnreadMessages, setStoreUnreadMessages] = useState(0);
   const [storeUnreadNotifications, setStoreUnreadNotifications] = useState(0);
   const [storeNotifications, setStoreNotifications] = useState<SystemNotification[]>([]);
+  const [voucherVersion, setVoucherVersion] = useState(0);
 
   const messageListenersRef = useRef<Set<MessageListener>>(new Set());
   const readListenersRef = useRef<Set<ReadListener>>(new Set());
@@ -121,9 +144,15 @@ export const MessagingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       refreshAll();
     };
 
+    const handleVoucherSync = () => {
+      setVoucherVersion((v) => v + 1);
+      refreshAll();
+    };
+
     socket.on('chat:new_message', handleNewMessage);
     socket.on('chat:messages_read', handleRead);
     socket.on('notification:new', handleNewNotification);
+    socket.on('voucher:sync', handleVoucherSync);
 
     // Fallback polling nhẹ mỗi 25s phòng khi WebSocket bị gián đoạn tạm thời
     const interval = setInterval(refreshAll, 25000);
@@ -132,6 +161,7 @@ export const MessagingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       socket.off('chat:new_message', handleNewMessage);
       socket.off('chat:messages_read', handleRead);
       socket.off('notification:new', handleNewNotification);
+      socket.off('voucher:sync', handleVoucherSync);
       clearInterval(interval);
     };
   }, [isAuthenticated, user, refreshAll]);
@@ -164,6 +194,11 @@ export const MessagingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, []);
 
+  const notifyVoucherChanged = useCallback(() => {
+    setVoucherVersion((v) => v + 1);
+    refreshAll();
+  }, [refreshAll]);
+
   return (
     <MessagingContext.Provider
       value={{
@@ -173,6 +208,8 @@ export const MessagingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         storeUnreadMessages,
         storeUnreadNotifications,
         storeNotifications,
+        voucherVersion,
+        notifyVoucherChanged,
         refreshAll,
         markNotificationRead,
         markAllNotificationsRead,

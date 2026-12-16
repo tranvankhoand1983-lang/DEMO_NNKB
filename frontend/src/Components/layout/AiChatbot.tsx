@@ -76,18 +76,25 @@ const AiChatbot: React.FC = () => {
 
         <div className="chat-messages">
           {messages.map((msg, idx) => {
-            const formatText = (text: string) => {
-              let html = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-              html = html.replace(/\n/g, '<br/>');
-              return { __html: html };
-            };
-
+            const lines = String(msg.text || '').split('\n');
             return (
-              <div 
-                key={idx} 
-                className={`message ${msg.sender}`}
-                dangerouslySetInnerHTML={formatText(msg.text)} 
-              />
+              <div key={idx} className={`message ${msg.sender}`}>
+                {lines.map((line, lIdx) => {
+                  const parts = line.split(/(\*\*.*?\*\*)/g);
+                  return (
+                    <React.Fragment key={lIdx}>
+                      {parts.map((part, pIdx) =>
+                        part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+                          <strong key={pIdx}>{part.slice(2, -2)}</strong>
+                        ) : (
+                          <React.Fragment key={pIdx}>{part}</React.Fragment>
+                        )
+                      )}
+                      {lIdx < lines.length - 1 && <br />}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
             );
           })}
           {isTyping && (
