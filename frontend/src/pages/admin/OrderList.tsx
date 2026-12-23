@@ -46,8 +46,8 @@ const OrderList: React.FC = () => {
       await api.patch(`/orders/${id}/status`, { status: newStatus });
       fetchOrders();
       showNotification('Cập nhật trạng thái thành công', 'success');
-    } catch (err) {
-      showNotification('Không thể cập nhật trạng thái.', 'error');
+    } catch (err: any) {
+      showNotification(err?.response?.data?.message || 'Không thể cập nhật trạng thái.', 'error');
     }
   };
 

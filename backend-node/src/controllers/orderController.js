@@ -2,6 +2,7 @@ const Order = require('../models/Order');
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 const Promotion = require('../models/Promotion');
+const UserVoucher = require('../models/UserVoucher');
 
 // Helper: adjust variant stock (+delta restores, -delta deducts)
 const adjustVariantStock = async (items, sign) => {
@@ -28,6 +29,7 @@ const adjustVariantStock = async (items, sign) => {
 };
 
 const User = require('../models/User');
+const { emitToUser } = require('../utils/socketServer');
 const {
   notifyOrderCreated,
   notifyPaymentConfirmed,
@@ -293,22 +295,62 @@ exports.placeOrder = async (req, res) => {
     else if (shipMethod === 'standard') shippingFee = 30000;
     else if (shipMethod === 'free') shippingFee = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 30000;
 
-    // Discount calculated server-side
+    // Discount calculated and strictly validated server-side (không tin dữ liệu giảm giá từ Frontend)
     let discountAmount = 0;
+    let appliedDiscountCode = null;
     if (dto.discountCode && typeof dto.discountCode === 'string' && dto.discountCode.trim()) {
       const code = dto.discountCode.trim();
       const promo = await Promotion.findOne({
         code: { $regex: `^${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
         isActive: true
       });
-      if (promo) {
-        let disc = subtotal * (promo.discount / 100);
-        if (promo.maxDiscountAmount && disc > promo.maxDiscountAmount) {
-          disc = promo.maxDiscountAmount;
+      if (!promo) {
+        await adjustVariantStock(orderItems, +1);
+        return res.status(400).json({ message: 'Mã ưu đãi không tồn tại hoặc đã bị vô hiệu hóa.' });
+      }
+      if (promo.startDate && now < new Date(promo.startDate)) {
+        await adjustVariantStock(orderItems, +1);
+        return res.status(400).json({ message: 'Mã ưu đãi chưa đến thời gian áp dụng.' });
+      }
+      if (promo.endDate && now > new Date(promo.endDate)) {
+        await adjustVariantStock(orderItems, +1);
+        return res.status(400).json({ message: 'Mã ưu đãi đã hết hạn sử dụng.' });
+      }
+      if (promo.usageLimit && (promo.usedCount || 0) >= Number(promo.usageLimit)) {
+        await adjustVariantStock(orderItems, +1);
+        return res.status(400).json({ message: 'Mã ưu đãi đã hết lượt sử dụng.' });
+      }
+      if (promo.minOrderAmount && subtotal < Number(promo.minOrderAmount)) {
+        await adjustVariantStock(orderItems, +1);
+        return res.status(400).json({
+          message: `Đơn hàng chưa đạt giá trị tối thiểu (${Number(promo.minOrderAmount).toLocaleString('vi-VN')}₫) để áp dụng mã này.`
+        });
+      }
+      if (userId) {
+        const uv = await UserVoucher.findOne({ userId, promotionId: promo.id });
+        if (uv && uv.isUsed) {
+          await adjustVariantStock(orderItems, +1);
+          return res.status(400).json({ message: 'Bạn đã sử dụng mã ưu đãi này rồi.' });
         }
-        discountAmount = Math.round(disc);
-        promo.usedCount = (promo.usedCount || 0) + 1;
-        await promo.save();
+      }
+
+      let disc = subtotal * (promo.discount / 100);
+      if (promo.maxDiscountAmount && disc > promo.maxDiscountAmount) {
+        disc = promo.maxDiscountAmount;
+      }
+      discountAmount = Math.round(disc);
+      appliedDiscountCode = promo.code;
+      // Chỉ tăng usedCount đúng 1 lần duy nhất tại placeOrder và đánh dấu UserVoucher đã dùng (tránh trừ đúp 2 lượt)
+      promo.usedCount = (promo.usedCount || 0) + 1;
+      await promo.save();
+      if (userId) {
+        const uv = await UserVoucher.findOne({ userId, promotionId: promo.id });
+        if (uv && !uv.isUsed) {
+          uv.isUsed = true;
+          uv.usedAt = new Date();
+          await uv.save();
+          emitToUser(userId, 'voucher:sync', { promotionId: promo.id, isUsed: true });
+        }
       }
     }
 
@@ -341,7 +383,7 @@ exports.placeOrder = async (req, res) => {
       paymentStatus: 'Pending',
       orderStatus: initialStatus,
       status: initialStatus,
-      discountCode: dto.discountCode || null,
+      discountCode: appliedDiscountCode,
       discountAmount,
       total: totalAmount,
       totalAmount,
@@ -383,6 +425,13 @@ exports.updateOrderStatus = async (req, res) => {
     const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
     const cancelReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
 
+    // Bảo vệ logic thanh toán online: không cho phép chuyển đơn PayOS chưa thanh toán sang trạng thái xác nhận/lấy hàng/giao hàng/hoàn tất
+    if (!isCod && !wasPaid && ['Chờ xác nhận', 'Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất'].includes(newStatus)) {
+      return res.status(400).json({
+        message: 'Đơn hàng thanh toán trực tuyến chưa được cổng PayOS xác nhận thanh toán, không thể chuyển sang trạng thái này.'
+      });
+    }
+
     if (newStatus === 'Hủy' && prevStatus !== 'Hủy') {
       await adjustVariantStock(order.items || [], +1);
     } else if (newStatus !== 'Hủy' && prevStatus === 'Hủy') {
@@ -399,12 +448,7 @@ exports.updateOrderStatus = async (req, res) => {
         if (isCod) codJustPaid = true;
       }
     } else if (['Chờ lấy hàng', 'Chờ giao hàng'].includes(newStatus)) {
-      // Với COD: khách thanh toán khi nhận hàng (không đánh dấu Paid sớm khi mới xác nhận/đang giao)
-      if (!isCod && order.paymentStatus !== 'Paid') {
-        order.paymentStatus = 'Paid';
-        order.paidAt = new Date();
-        order.paymentDate = order.paidAt;
-      }
+      // Đơn COD thu tiền khi giao xong; đơn online đã được chặn ở trên nếu chưa Paid -> không tự ép Paid
     } else if (newStatus === 'Hủy') {
       order.cancelledBy = 'admin';
       order.cancelReason = cancelReason || 'Đơn hàng được hủy bởi cửa hàng VELMORA';
@@ -486,6 +530,11 @@ exports.cancelOrder = async (req, res) => {
     }
     if (order.orderStatus === 'Hoàn tất') {
       return res.status(400).json({ message: 'Không thể hủy đơn đã hoàn tất' });
+    }
+    if (order.orderStatus === 'Chờ giao hàng') {
+      return res.status(400).json({
+        message: 'Đơn hàng đang được giao đến bạn, không thể tự hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ.'
+      });
     }
 
     await adjustVariantStock(order.items || [], +1);

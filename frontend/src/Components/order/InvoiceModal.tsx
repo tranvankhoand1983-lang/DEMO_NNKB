@@ -29,7 +29,12 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) => {
               <h2 className="invoice-title">HÓA ĐƠN BÁN HÀNG</h2>
               <p className="invoice-id">Số: {order.id}</p>
               <p className="invoice-date">Thời gian đặt: {new Date(order.date).toLocaleString('vi-VN')}</p>
-              <p className="invoice-date">Thanh toán: {new Date(order.paymentDate || order.date).toLocaleString('vi-VN')}</p>
+              <p className="invoice-date">
+                Thanh toán:{' '}
+                {(order.paymentStatus || '').toLowerCase() === 'paid' && order.paymentDate
+                  ? new Date(order.paymentDate).toLocaleString('vi-VN')
+                  : 'Chưa thanh toán'}
+              </p>
             </div>
           </header>
 

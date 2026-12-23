@@ -90,28 +90,65 @@ exports.getProductById = async (req, res) => {
   }
 };
 
+// Lọc trắng các trường hợp lệ khi tạo/cập nhật sản phẩm (chống Mass Assignment — không cho ghi đè rating/reviews/reviewCount/_id)
+const pickProductFields = (dto = {}) => {
+  const allowed = [
+    'sku',
+    'name',
+    'price',
+    'originalPrice',
+    'category',
+    'categoryId',
+    'categoryName',
+    'material',
+    'materialId',
+    'materialName',
+    'description',
+    'originStory',
+    'stockQuantity',
+    'isNew',
+    'isSale',
+    'availableSizes',
+    'images',
+    'detailedImages'
+  ];
+  const out = {};
+  for (const key of allowed) {
+    if (dto[key] !== undefined) out[key] = dto[key];
+  }
+  return out;
+};
+
+const pickVariantFields = (v = {}) => ({
+  sku: v.sku,
+  size: v.size,
+  price: v.price !== undefined ? Number(v.price) : undefined,
+  originalPrice: v.originalPrice !== undefined && v.originalPrice !== null ? Number(v.originalPrice) : undefined
+});
+
 // POST /api/products (Admin)
 exports.createProduct = async (req, res) => {
   try {
     const dto = req.body || {};
-    if (dto.sku) {
+    const cleanDto = pickProductFields(dto);
+    if (cleanDto.sku) {
       const dup = await Product.findOne({
-        sku: { $regex: `^${String(dto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' }
+        sku: { $regex: `^${String(cleanDto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' }
       });
-      if (dup) return res.status(400).json({ message: `Mã SKU '${dto.sku}' đã tồn tại trong hệ thống.` });
+      if (dup) return res.status(400).json({ message: `Mã SKU '${cleanDto.sku}' đã tồn tại trong hệ thống.` });
     }
 
     const [maxProd, cat, mat, startVarId] = await Promise.all([
       Product.findOne().sort({ id: -1 }),
-      resolveCategory(dto),
-      resolveMaterial(dto),
+      resolveCategory(cleanDto),
+      resolveMaterial(cleanDto),
       getNextVariantId()
     ]);
 
     const newId = maxProd ? maxProd.id + 1 : 1;
     let nextVarId = startVarId;
-    const variants = (dto.variants || []).map(v => ({
-      ...v,
+    const variants = (Array.isArray(dto.variants) ? dto.variants : []).map(v => ({
+      ...pickVariantFields(v),
       id: v.id && Number(v.id) > 0 ? Number(v.id) : nextVarId++,
       productId: newId,
       stockQuantity: Number(v.stockQuantity) || 0,
@@ -120,22 +157,22 @@ exports.createProduct = async (req, res) => {
       createdAt: new Date()
     }));
 
-    const images = Array.isArray(dto.images)
-      ? dto.images
-      : (dto.detailedImages ? dto.detailedImages.map(i => i.url) : []);
+    const images = Array.isArray(cleanDto.images)
+      ? cleanDto.images
+      : (cleanDto.detailedImages ? cleanDto.detailedImages.map(i => i.url) : []);
     const totalStock = variants.length
       ? variants.reduce((s, v) => s + (v.stockQuantity || 0), 0)
-      : (Number(dto.stockQuantity) || 0);
+      : (Number(cleanDto.stockQuantity) || 0);
 
     const product = await Product.create({
-      ...dto,
+      ...cleanDto,
       id: newId,
-      category: cat ? cat.slug : (dto.category || ''),
-      categoryId: cat ? cat.id : (dto.categoryId || null),
-      categoryName: cat ? cat.name : (dto.categoryName || ''),
-      material: mat ? mat.slug : (dto.material || ''),
-      materialId: mat ? mat.id : (dto.materialId || null),
-      materialName: mat ? mat.name : (dto.materialName || ''),
+      category: cat ? cat.slug : (cleanDto.category || ''),
+      categoryId: cat ? cat.id : (cleanDto.categoryId || null),
+      categoryName: cat ? cat.name : (cleanDto.categoryName || ''),
+      material: mat ? mat.slug : (cleanDto.material || ''),
+      materialId: mat ? mat.id : (cleanDto.materialId || null),
+      materialName: mat ? mat.name : (cleanDto.materialName || ''),
       images,
       variants,
       availableSizes: [...new Set(variants.map(v => v.size).filter(Boolean))],
@@ -157,27 +194,28 @@ exports.updateProduct = async (req, res) => {
   try {
     const id = Number(req.params.id);
     const dto = req.body || {};
+    const cleanDto = pickProductFields(dto);
     const existing = await Product.findOne({ id });
     if (!existing) return res.status(404).json({ message: 'Không tìm thấy sản phẩm' });
 
-    if (dto.sku) {
+    if (cleanDto.sku) {
       const dup = await Product.findOne({
-        sku: { $regex: `^${String(dto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+        sku: { $regex: `^${String(cleanDto.sku).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
         id: { $ne: id }
       });
-      if (dup) return res.status(400).json({ message: `Mã SKU '${dto.sku}' đã bị trùng với một sản phẩm khác.` });
+      if (dup) return res.status(400).json({ message: `Mã SKU '${cleanDto.sku}' đã bị trùng với một sản phẩm khác.` });
     }
 
     const [cat, mat, startVarId] = await Promise.all([
-      resolveCategory(dto),
-      resolveMaterial(dto),
+      resolveCategory(cleanDto),
+      resolveMaterial(cleanDto),
       getNextVariantId()
     ]);
 
     let nextVarId = startVarId;
     const variants = Array.isArray(dto.variants)
       ? dto.variants.map(v => ({
-          ...v,
+          ...pickVariantFields(v),
           id: v.id && Number(v.id) > 0 ? Number(v.id) : nextVarId++,
           productId: id,
           stockQuantity: Number(v.stockQuantity) || 0,
@@ -188,10 +226,10 @@ exports.updateProduct = async (req, res) => {
 
     const totalStock = variants.length
       ? variants.reduce((s, v) => s + (v.stockQuantity || 0), 0)
-      : (dto.stockQuantity !== undefined ? Number(dto.stockQuantity) : existing.stockQuantity);
+      : (cleanDto.stockQuantity !== undefined ? Number(cleanDto.stockQuantity) : existing.stockQuantity);
 
     const updateData = {
-      ...dto,
+      ...cleanDto,
       id,
       variants,
       availableSizes: [...new Set(variants.map(v => v.size).filter(Boolean))],

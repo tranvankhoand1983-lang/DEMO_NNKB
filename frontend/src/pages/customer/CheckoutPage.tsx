@@ -203,16 +203,7 @@ const CheckoutPage: React.FC = () => {
 
       const res = await api.post('/orders/place-order', orderData);
 
-      // Đánh dấu sử dụng voucher nếu có
-      if (state.discountCode) {
-        try {
-          await api.post('/promotions/use-voucher', { code: state.discountCode });
-        } catch (vErr) {
-          console.error('Failed to mark voucher as used', vErr);
-        }
-      }
-
-      // Snapshot tổng tiền TRƯỚC khi clear giỏ hàng (sau khi clear thì grandTotal = 0)
+      // Snapshot tổng tiền TRƯỚC khi clear giỏ hàng (placeOrder ở Backend đã tự tăng usedCount đúng 1 lần & đánh dấu UserVoucher.isUsed)
       const finalAmount = grandTotal;
 
       clearSelectedItems();
@@ -237,8 +228,11 @@ const CheckoutPage: React.FC = () => {
       }
 
       navigate('/checkout/success');
-    } catch (err) {
-      showNotification('Có lỗi xảy ra khi đặt hàng. Vui lòng thử lại.', 'error');
+    } catch (err: any) {
+      const serverMsg = typeof err?.response?.data === 'string'
+        ? err.response.data
+        : err?.response?.data?.message;
+      showNotification(serverMsg || 'Có lỗi xảy ra khi đặt hàng. Vui lòng thử lại.', 'error');
       console.error(err);
     } finally {
       setIsProcessing(false);

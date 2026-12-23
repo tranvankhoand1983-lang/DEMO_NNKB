@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useReducer, useEffect } from 'react';
 import { CartItem, Product, ProductVariant } from '../types';
 import { useAuth } from './AuthContext';
+import { useNotification } from './NotificationContext';
 import api from '../services/api';
 
 interface CartState {
@@ -165,6 +166,7 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isAuthenticated, openAuth } = useAuth();
+  const { showNotification } = useNotification();
 
   const [state, dispatch] = useReducer(cartReducer, {
     items: [],
@@ -222,8 +224,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         quantity: quantity,
         size: size,
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('API failed to add to cart', err);
+      const errMsg = err?.response?.data?.message;
+      if (errMsg) showNotification(errMsg, 'error');
       // Fallback: sync from server again
       try {
         const serverState = await api.get('/carts');
@@ -257,8 +261,14 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           size,
           quantity
         });
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed API update quant', err);
+        const errMsg = err?.response?.data?.message;
+        if (errMsg) showNotification(errMsg, 'error');
+        try {
+          const serverState = await api.get('/carts');
+          dispatch({ type: 'SET_CART', payload: serverState.data });
+        } catch {}
       }
     }
   };

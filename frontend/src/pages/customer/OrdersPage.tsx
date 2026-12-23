@@ -221,10 +221,11 @@ const OrdersPage: React.FC = () => {
                            {(() => {
                              const ps = (order.paymentStatus || '').toLowerCase();
                              const os = (order.status || '').toLowerCase();
+                             const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
                              if (ps === 'refunded') return <span style={{ color: '#8e44ad', fontWeight: '600' }}>Đã hoàn tiền vào tài khoản</span>;
-                             if (ps === 'paid' || os === 'chờ lấy hàng' || os === 'chờ giao hàng' || os === 'hoàn tất') return <span style={{ color: '#27ae60', fontWeight: '600' }}>Đã thanh toán</span>;
+                             if (ps === 'paid' || (!isCod && (os === 'chờ lấy hàng' || os === 'chờ giao hàng' || os === 'hoàn tất'))) return <span style={{ color: '#27ae60', fontWeight: '600' }}>Đã thanh toán</span>;
                              if (os === 'hủy' || ps === 'failed') return <span style={{ color: '#ef4444', fontWeight: '600' }}>Đã hủy</span>;
-                             return <span style={{ color: '#f59e0b', fontWeight: '600' }}>Chưa thanh toán</span>;
+                             return <span style={{ color: '#f59e0b', fontWeight: '600' }}>{isCod ? 'Thanh toán khi nhận hàng (Chưa thanh toán)' : 'Chưa thanh toán'}</span>;
                            })()}
                          </div>
                         <div className="order-details__item">
@@ -285,8 +286,8 @@ const OrdersPage: React.FC = () => {
                         Tiếp tục thanh toán
                       </button>
                     )}
-                    {/* Nút hủy đơn - cho phép hủy khi chưa hoàn tất và chưa hủy; nếu đã thanh toán sẽ hoàn tiền về tài khoản */}
-                    {order.status !== 'Hủy' && order.status !== 'Hoàn tất' && (
+                    {/* Nút hủy đơn - chỉ cho phép hủy trước khi giao (không cho tự hủy khi Chờ giao hàng / Hoàn tất / Hủy) */}
+                    {order.status !== 'Hủy' && order.status !== 'Hoàn tất' && order.status !== 'Chờ giao hàng' && (
                       <button
                         className="btn-outline"
                         style={{ fontSize: '13px', padding: '8px 16px', color: '#e74c3c', borderColor: '#e74c3c' }}

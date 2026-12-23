@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const QRCode = require('qrcode');
 const User = require('../models/User');
 const SecurityLog = require('../models/SecurityLog');
 const { generateBase32Secret, verifyTotp, buildOtpAuthUrl } = require('../utils/totp');
@@ -46,7 +47,9 @@ exports.getOverview = async (req, res) => {
         rbacAndIdorGuard: true,
         httpOnlyCookieJwt: true,
         payosHmacSha256: Boolean(process.env.PAYOS_CHECKSUM_KEY),
-        googleOAuthAudienceCheck: Boolean(process.env.GOOGLE_CLIENT_ID)
+        googleOAuthAudienceCheck: Boolean(process.env.GOOGLE_CLIENT_ID),
+        perAccountTempLockout: true,
+        localQr2FA: true
       },
       adminAccount: {
         email: adminUser?.email || '',
@@ -171,18 +174,25 @@ exports.downloadBackup = async (req, res) => {
   }
 };
 
-// POST /api/security/2fa/setup (Admin)
+// POST /api/security/2fa/setup (Admin) — Sinh mã QR TOTP trực tiếp tại Backend (KHÔNG gửi secret ra bên thứ 3)
 exports.setup2FA = async (req, res) => {
   try {
     const user = await User.findOne({ id: req.user.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản' });
+    if (user.twoFactorEnabled) {
+      return res.status(400).json({ message: 'Tài khoản quản trị đã kích hoạt 2FA. Vui lòng tắt 2FA trước khi thiết lập mã mới.' });
+    }
 
     const secret = generateBase32Secret();
     user.twoFactorSecret = secret;
     await user.save();
 
     const otpauthUrl = buildOtpAuthUrl(secret, user.email, 'Velmora Admin');
-    const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(otpauthUrl)}`;
+    const qrImageUrl = await QRCode.toDataURL(otpauthUrl, {
+      width: 220,
+      margin: 2,
+      errorCorrectionLevel: 'M'
+    });
 
     res.json({
       secret,

@@ -30,13 +30,70 @@ const signPayOSCreateRequest = ({ amount, cancelUrl, description, orderCode, ret
   return crypto.createHmac('sha256', checksumKey).update(raw).digest('hex');
 };
 
+// Chỉ cho phép URL return/cancel thuộc tên miền hợp lệ của VELMORA (chống open redirect / giả mạo returnUrl)
+const resolveSafeFrontendUrl = (req) => {
+  const defaultUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
+  if (!reqOrigin) return defaultUrl;
+  const allowed = [
+    process.env.FRONTEND_URL,
+    process.env.CLIENT_URL,
+    'https://tranminhnguyet005.id.vn',
+    'https://www.tranminhnguyet005.id.vn',
+    'http://localhost:5173',
+    'http://localhost:4173',
+    'http://localhost:3000',
+    'http://127.0.0.1:5173',
+    'http://127.0.0.1:3000'
+  ].filter(Boolean).map((u) => String(u).replace(/\/+$/, ''));
+  if (allowed.includes(reqOrigin) || /^https:\/\/([a-z0-9-]+\.)?velmora-jewelry\.pages\.dev$/i.test(reqOrigin)) {
+    return reqOrigin;
+  }
+  return defaultUrl;
+};
+
+// Kiểm tra quyền chính chủ đơn hàng (chống IDOR trên API thanh toán, vẫn tương thích đơn guest)
+const verifyOrderPaymentAccess = (order, req, res) => {
+  if (!order.userId || order.userId === 'guest') return true;
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác thanh toán cho đơn hàng này.' });
+    return false;
+  }
+  const role = String(req.user.role || '').toLowerCase();
+  if (role !== 'admin' && role !== 'staff' && order.userId !== req.user.id) {
+    recordSecurityEvent({
+      eventType: 'PAYMENT_IDOR_BLOCKED',
+      severity: 'warning',
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 403,
+      message: `Chặn truy cập trái phép thanh toán đơn hàng ${order.id} không thuộc tài khoản ${req.user.email}`
+    });
+    res.status(403).json({ success: false, message: 'Bạn không có quyền truy cập thanh toán cho đơn hàng này.' });
+    return false;
+  }
+  return true;
+};
+
 exports.createPaymentLink = async (req, res) => {
   try {
-    const { orderId, amount, description } = req.body || {};
+    const { orderId, description } = req.body || {};
     const targetOrderId = orderId || req.params.orderId;
 
     const order = await Order.findOne({ id: targetOrderId });
     if (!order) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
+    if (!verifyOrderPaymentAccess(order, req, res)) return;
+
+    if (String(order.paymentStatus || '').toLowerCase() === 'paid') {
+      return res.status(400).json({ message: 'Đơn hàng này đã được thanh toán.' });
+    }
+    if ((order.orderStatus || order.status) === 'Hủy') {
+      return res.status(400).json({ message: 'Đơn hàng đã bị hủy, không thể khởi tạo thanh toán.' });
+    }
 
     const clientId = process.env.PAYOS_CLIENT_ID;
     const apiKey = process.env.PAYOS_API_KEY;
@@ -46,13 +103,13 @@ exports.createPaymentLink = async (req, res) => {
       return res.status(500).json({ message: 'Thiếu cấu hình PayOS (ClientId, ApiKey, ChecksumKey)' });
     }
 
-    const reqOrigin = req.headers.origin;
-    const frontendUrl = (reqOrigin && /^https?:\/\//.test(reqOrigin))
-      ? reqOrigin
-      : (process.env.CLIENT_URL || 'http://localhost:5173');
+    const frontendUrl = resolveSafeFrontendUrl(req);
     const orderCode = Date.now() % 1_000_000_000;
-    // Dùng giá trị đơn hàng từ DB (chỉ fallback sang amount nếu hợp lệ)
-    const payAmount = Math.round(Number(order.totalAmount || amount));
+    // Luôn lấy số tiền chính xác từ Database (tuyệt đối KHÔNG dùng amount từ Frontend gửi lên)
+    const payAmount = Math.round(Number(order.totalAmount || order.total || 0));
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+      return res.status(400).json({ message: 'Số tiền thanh toán của đơn hàng không hợp lệ.' });
+    }
     const payDesc = String(description || targetOrderId).slice(0, 25);
     const cancelUrl = `${frontendUrl}/orders`;
     const returnUrl = `${frontendUrl}/checkout/success?orderId=${encodeURIComponent(targetOrderId)}`;
@@ -125,21 +182,23 @@ exports.handleWebhook = async (req, res) => {
     if (!data || !signature) {
       return res.status(400).json({ success: false, message: 'Thiếu dữ liệu hoặc chữ ký webhook' });
     }
-    if (checksumKey) {
-      const isValid = verifyPayOSSignature(data, checksumKey, signature);
-      if (!isValid) {
-        console.warn('[SECURITY ALERT] Chữ ký HMAC-SHA256 webhook PayOS không hợp lệ!');
-        recordSecurityEvent({
-          eventType: 'INVALID_PAYOS_SIGNATURE',
-          severity: 'critical',
-          ip: req.ip,
-          method: 'POST',
-          path: '/api/payos/webhook',
-          statusCode: 401,
-          message: 'Chặn Webhook PayOS giả mạo (sai chữ ký HMAC-SHA256)'
-        });
-        return res.status(401).json({ success: false, message: 'Invalid HMAC-SHA256 signature' });
-      }
+    if (!checksumKey) {
+      console.error('[SECURITY ALERT] Thiếu PAYOS_CHECKSUM_KEY — từ chối xử lý webhook không thể xác thực chữ ký!');
+      return res.status(500).json({ success: false, message: 'Server missing PayOS checksum configuration' });
+    }
+    const isValid = verifyPayOSSignature(data, checksumKey, signature);
+    if (!isValid) {
+      console.warn('[SECURITY ALERT] Chữ ký HMAC-SHA256 webhook PayOS không hợp lệ!');
+      recordSecurityEvent({
+        eventType: 'INVALID_PAYOS_SIGNATURE',
+        severity: 'critical',
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/payos/webhook',
+        statusCode: 401,
+        message: 'Chặn Webhook PayOS giả mạo (sai chữ ký HMAC-SHA256)'
+      });
+      return res.status(401).json({ success: false, message: 'Invalid HMAC-SHA256 signature' });
     }
 
     const orderId = data.description;
@@ -149,6 +208,18 @@ exports.handleWebhook = async (req, res) => {
       order = await Order.findOne({ paymentOrderCode: webhookOrderCode });
     }
     if (!order) return res.json({ success: false, message: 'Order not found' });
+    if (order.paymentOrderCode && webhookOrderCode && Number(order.paymentOrderCode) !== webhookOrderCode) {
+      recordSecurityEvent({
+        eventType: 'PAYOS_ORDERCODE_MISMATCH',
+        severity: 'critical',
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/payos/webhook',
+        statusCode: 400,
+        message: `Chặn Webhook PayOS lệch orderCode (${webhookOrderCode}) so với đơn ${order.id} (${order.paymentOrderCode})`
+      });
+      return res.status(400).json({ success: false, message: 'Order code mismatch' });
+    }
 
     const expectedAmount = Math.round(Number(order.totalAmount || order.total || 0));
     const paidAmount = Number(data.amount || 0);
@@ -209,6 +280,7 @@ exports.checkStatus = async (req, res) => {
   try {
     const order = await Order.findOne({ id: req.params.orderId });
     if (!order) return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
+    if (!verifyOrderPaymentAccess(order, req, res)) return;
     res.json({
       id: order.id,
       orderStatus: order.orderStatus,
@@ -227,6 +299,7 @@ exports.syncStatus = async (req, res) => {
     if (!orderId) return res.status(400).json({ success: false, message: 'Thiếu orderId' });
     const order = await Order.findOne({ id: String(orderId) });
     if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+    if (!verifyOrderPaymentAccess(order, req, res)) return;
 
     const clientId = process.env.PAYOS_CLIENT_ID;
     const apiKey = process.env.PAYOS_API_KEY;

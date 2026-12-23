@@ -28,6 +28,9 @@ const userSchema = new mongoose.Schema({
   },
   twoFactorEnabled: { type: Boolean, default: false },
   twoFactorSecret: { type: String, default: null },
+  failedLoginAttempts: { type: Number, default: 0 },
+  firstFailedLoginAt: { type: Date, default: null },
+  lockUntil: { type: Date, default: null },
   tokenVersion: { type: Number, default: 0 },
   isActive: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now }

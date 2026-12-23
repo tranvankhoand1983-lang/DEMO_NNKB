@@ -58,7 +58,7 @@ const generateTotpAt = (secret, counter) => {
   return String(code % 1_000_000).padStart(6, '0');
 };
 
-const verifyTotp = (secret, token, window = 1) => {
+const verifyTotp = (secret, token, window = 2) => {
   if (!secret || !token) return false;
   const cleanToken = String(token).replace(/\s+/g, '');
   if (!/^\d{6}$/.test(cleanToken)) return false;
@@ -75,9 +75,9 @@ const verifyTotp = (secret, token, window = 1) => {
 };
 
 const buildOtpAuthUrl = (secret, email, issuer = 'Velmora Jewelry') => {
-  const label = encodeURIComponent(`${issuer}:${email}`);
-  const iss = encodeURIComponent(issuer);
-  return `otpauth://totp/${label}?secret=${secret}&issuer=${iss}&algorithm=SHA1&digits=6&period=30`;
+  const encodedIssuer = encodeURIComponent(issuer);
+  const encodedEmail = encodeURIComponent(String(email || '').trim());
+  return `otpauth://totp/${encodedIssuer}:${encodedEmail}?secret=${secret}&issuer=${encodedIssuer}&algorithm=SHA1&digits=6&period=30`;
 };
 
 module.exports = {

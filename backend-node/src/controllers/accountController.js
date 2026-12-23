@@ -29,6 +29,66 @@ const inFlightRegisterEmails = new Set();
 const forgotEmailCooldown = new Map(); // email -> lastTimestamp
 const FORGOT_COOLDOWN_MS = 60 * 1000;
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
+// Giới hạn đăng nhập sai theo từng tài khoản (email): sai 5 lần trong 15 phút -> tạm khóa tài khoản 15 phút (lưu MongoDB, chống brute-force đa IP)
+const ACCOUNT_LOCK_MAX_FAILURES = 5;
+const ACCOUNT_LOCK_WINDOW_MS = 15 * 60 * 1000;
+const ACCOUNT_LOCK_DURATION_MS = 15 * 60 * 1000;
+
+const getAccountLockStatus = (user) => {
+  if (!user || !user.lockUntil) return { locked: false, retryAfterMinutes: 0 };
+  const remainingMs = new Date(user.lockUntil).getTime() - Date.now();
+  if (remainingMs <= 0) return { locked: false, retryAfterMinutes: 0 };
+  return {
+    locked: true,
+    retryAfterMinutes: Math.max(1, Math.ceil(remainingMs / 60000)),
+    lockUntil: user.lockUntil
+  };
+};
+
+const recordAccountPasswordFailure = async (user, req, reasonLabel = 'Sai mật khẩu') => {
+  if (!user) return { locked: false, attempts: 0, retryAfterMinutes: 0 };
+  const now = Date.now();
+  const windowExpired = !user.firstFailedLoginAt || (now - new Date(user.firstFailedLoginAt).getTime() > ACCOUNT_LOCK_WINDOW_MS);
+  const nextAttempts = windowExpired ? 1 : (Number(user.failedLoginAttempts) || 0) + 1;
+  user.failedLoginAttempts = nextAttempts;
+  user.firstFailedLoginAt = windowExpired ? new Date(now) : user.firstFailedLoginAt;
+
+  if (nextAttempts >= ACCOUNT_LOCK_MAX_FAILURES) {
+    user.lockUntil = new Date(now + ACCOUNT_LOCK_DURATION_MS);
+    await user.save();
+    recordSecurityEvent({
+      eventType: 'ACCOUNT_TEMP_LOCKED',
+      severity: String(user.role || '').toLowerCase() === 'admin' ? 'critical' : 'warning',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      ip: req?.ip || '',
+      method: 'POST',
+      path: '/api/account/login',
+      statusCode: 429,
+      message: `Tạm khóa tài khoản ${user.email} trong 15 phút sau ${nextAttempts} lần đăng nhập thất bại liên tiếp (${reasonLabel})`
+    });
+    return {
+      locked: true,
+      attempts: nextAttempts,
+      retryAfterMinutes: Math.ceil(ACCOUNT_LOCK_DURATION_MS / 60000)
+    };
+  }
+
+  user.lockUntil = null;
+  await user.save();
+  return { locked: false, attempts: nextAttempts, retryAfterMinutes: 0 };
+};
+
+const resetAccountLockState = async (user) => {
+  if (!user) return;
+  if (user.failedLoginAttempts || user.firstFailedLoginAt || user.lockUntil) {
+    user.failedLoginAttempts = 0;
+    user.firstFailedLoginAt = null;
+    user.lockUntil = null;
+    await user.save();
+  }
+};
 
 const hashResetToken = (raw) => crypto.createHash('sha256').update(String(raw || '')).digest('hex');
 
@@ -186,6 +246,29 @@ exports.login = async (req, res) => {
       return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
     }
 
+    // 0. Kiểm tra tài khoản (email) có đang bị khóa tạm thời do đăng nhập sai nhiều lần không (chống brute-force kể cả khi đổi IP)
+    const user = await findByEmailInsensitive(email);
+    const lockStatus = getAccountLockStatus(user);
+    if (lockStatus.locked) {
+      recordSecurityEvent({
+        eventType: 'LOGIN_BLOCKED_LOCKED',
+        severity: String(user.role || '').toLowerCase() === 'admin' ? 'critical' : 'warning',
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/account/login',
+        statusCode: 429,
+        message: `Chặn đăng nhập tài khoản đang bị khóa tạm (${user.email}, còn ~${lockStatus.retryAfterMinutes} phút)`
+      });
+      return res.status(429).json({
+        locked: true,
+        retryAfterMinutes: lockStatus.retryAfterMinutes,
+        message: `Tài khoản tạm thời bị khóa do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút. Vui lòng thử lại sau ${lockStatus.retryAfterMinutes} phút hoặc sử dụng chức năng Quên mật khẩu.`
+      });
+    }
+
     // 1. Kiểm tra yêu cầu CAPTCHA khi có nhiều lần đăng nhập thất bại trước đó
     const needCaptcha = isCaptchaRequired(req.ip, email);
     if (needCaptcha) {
@@ -220,6 +303,7 @@ exports.login = async (req, res) => {
     const pwCheck = validateUserPassword(password);
     if (!pwCheck.valid) {
       const failCount = recordLoginFailure(req.ip, email);
+      const acctLock = user ? await recordAccountPasswordFailure(user, req, 'Mật khẩu không đạt chuẩn an toàn') : { locked: false };
       recordSecurityEvent({
         eventType: 'WEAK_PASSWORD_BLOCKED',
         severity: 'warning',
@@ -227,9 +311,16 @@ exports.login = async (req, res) => {
         ip: req.ip,
         method: 'POST',
         path: '/api/account/login',
-        statusCode: 400,
+        statusCode: acctLock.locked ? 429 : 400,
         message: `Chặn đăng nhập với mật khẩu quá đơn giản (${email || 'unknown'}): ${pwCheck.message}`
       });
+      if (acctLock.locked) {
+        return res.status(429).json({
+          locked: true,
+          retryAfterMinutes: acctLock.retryAfterMinutes,
+          message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
+        });
+      }
       const resp = { message: pwCheck.message };
       if (failCount >= 3) {
         resp.requiresCaptcha = true;
@@ -238,7 +329,6 @@ exports.login = async (req, res) => {
       return res.status(400).json(resp);
     }
 
-    const user = email ? await findByEmailInsensitive(email) : null;
     if (!user || !user.password) {
       const failCount = recordLoginFailure(req.ip, email);
       recordSecurityEvent({
@@ -262,6 +352,7 @@ exports.login = async (req, res) => {
     const ok = await verifyPassword(password, user.password);
     if (!ok) {
       const failCount = recordLoginFailure(req.ip, email);
+      const acctLock = await recordAccountPasswordFailure(user, req, 'Sai mật khẩu');
       recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
         severity: user.role === 'admin' ? 'critical' : 'warning',
@@ -271,9 +362,16 @@ exports.login = async (req, res) => {
         ip: req.ip,
         method: 'POST',
         path: '/api/account/login',
-        statusCode: 401,
-        message: `Sai mật khẩu đăng nhập tài khoản ${user.email}`
+        statusCode: acctLock.locked ? 429 : 401,
+        message: `Sai mật khẩu đăng nhập tài khoản ${user.email} (lần ${acctLock.attempts}/${ACCOUNT_LOCK_MAX_FAILURES})`
       });
+      if (acctLock.locked) {
+        return res.status(429).json({
+          locked: true,
+          retryAfterMinutes: acctLock.retryAfterMinutes,
+          message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút. Vui lòng thử lại sau hoặc dùng Quên mật khẩu.`
+        });
+      }
       const resp = { message: 'Email hoặc mật khẩu không chính xác.' };
       if (failCount >= 3) {
         resp.requiresCaptcha = true;
@@ -296,6 +394,7 @@ exports.login = async (req, res) => {
       }
       if (!verifyTotp(user.twoFactorSecret, otpCode)) {
         const failCount = recordLoginFailure(req.ip, email);
+        const acctLock = await recordAccountPasswordFailure(user, req, 'Sai mã 2FA OTP');
         recordSecurityEvent({
           eventType: 'LOGIN_FAILED',
           severity: 'critical',
@@ -305,9 +404,16 @@ exports.login = async (req, res) => {
           ip: req.ip,
           method: 'POST',
           path: '/api/account/login',
-          statusCode: 401,
-          message: `Nhập sai mã 2FA (OTP) cho tài khoản ${user.email}`
+          statusCode: acctLock.locked ? 429 : 401,
+          message: `Nhập sai mã 2FA (OTP) cho tài khoản ${user.email} (lần ${acctLock.attempts}/${ACCOUNT_LOCK_MAX_FAILURES})`
         });
+        if (acctLock.locked) {
+          return res.status(429).json({
+            locked: true,
+            retryAfterMinutes: acctLock.retryAfterMinutes,
+            message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do nhập sai xác thực quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
+          });
+        }
         const resp = { message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' };
         if (failCount >= 3) {
           resp.requiresCaptcha = true;
@@ -317,8 +423,9 @@ exports.login = async (req, res) => {
       }
     }
 
-    // Đăng nhập thành công -> xóa bộ đếm thất bại để không làm phiền người dùng bình thường
+    // Đăng nhập thành công -> xóa bộ đếm thất bại & trạng thái khóa tạm của tài khoản
     clearLoginFailures(req.ip, email);
+    await resetAccountLockState(user);
 
     // Chính sách bảo mật Admin: bắt buộc đổi mật khẩu định kỳ sau mỗi 30 ngày
     const rotation = getAdminPasswordRotationStatus(user);
@@ -766,8 +873,11 @@ exports.resetPassword = async (req, res) => {
 
     user.password = await bcrypt.hash(newPassword, 12);
     user.passwordUpdatedAt = new Date();
-    // Thu hồi toàn bộ phiên đăng nhập cũ sau khi đặt lại mật khẩu
+    // Thu hồi toàn bộ phiên đăng nhập cũ và mở khóa tạm nếu tài khoản từng bị khóa do nhập sai
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.failedLoginAttempts = 0;
+    user.firstFailedLoginAt = null;
+    user.lockUntil = null;
     await user.save();
 
     clearLoginFailures(req.ip, user.email);

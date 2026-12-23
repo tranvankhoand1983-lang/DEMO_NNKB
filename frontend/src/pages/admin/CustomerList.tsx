@@ -69,9 +69,9 @@ const CustomerList: React.FC = () => {
       await api.put(`/customers/${editingCustomer.id}`, formData);
       setShowEditModal(false);
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error updating customer:', error);
-      alert('Có lỗi xảy ra khi cập nhật khách hàng');
+      alert(error?.response?.data?.message || 'Có lỗi xảy ra khi cập nhật khách hàng');
     }
   };
 
@@ -79,9 +79,9 @@ const CustomerList: React.FC = () => {
     try {
       await api.patch(`/customers/${customer.id}/toggle-status`);
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error toggling customer status:', error);
-      alert('Có lỗi xảy ra khi thay đổi trạng thái');
+      alert(error?.response?.data?.message || 'Có lỗi xảy ra khi thay đổi trạng thái');
     }
   };
 
@@ -90,9 +90,9 @@ const CustomerList: React.FC = () => {
     try {
       await api.delete(`/customers/${id}`);
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error deleting customer:', error);
-      alert('Có lỗi xảy ra khi xóa khách hàng');
+      alert(error?.response?.data?.message || 'Có lỗi xảy ra khi xóa khách hàng');
     }
   };
 

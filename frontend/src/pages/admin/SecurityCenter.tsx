@@ -327,9 +327,30 @@ const SecurityCenter: React.FC = () => {
                     ) : (
                       <form onSubmit={handleEnable2FA}>
                         <div style={{ textAlign: 'center', marginBottom: 16 }}>
-                          <img src={qrData.qrImageUrl} alt="QR 2FA" style={{ width: 200, height: 200, border: '1px solid #eee', borderRadius: 8 }} />
-                          <p style={{ fontSize: 12, color: '#666', marginTop: 8 }}>
-                            Mã thủ công (Secret): <code>{qrData.secret}</code>
+                          <div style={{ display: 'inline-block', background: '#fff', padding: 10, borderRadius: 10, border: '1px solid #e6e0d4' }}>
+                            <img
+                              src={qrData.qrImageUrl}
+                              alt="QR 2FA"
+                              style={{ width: 200, height: 200, display: 'block', imageRendering: 'pixelated' }}
+                            />
+                          </div>
+                          <p style={{ fontSize: 12, color: '#666', marginTop: 10 }}>
+                            Hoặc nhập thủ công khóa bí mật (Secret):{' '}
+                            <code style={{ userSelect: 'all', background: '#f5f3ee', padding: '2px 6px', borderRadius: 4 }}>
+                              {qrData.secret}
+                            </code>{' '}
+                            <button
+                              type="button"
+                              className="btn-outline"
+                              style={{ fontSize: 11, padding: '2px 8px', marginLeft: 4 }}
+                              onClick={() => {
+                                navigator.clipboard?.writeText(qrData.secret).then(() => {
+                                  setMsg({ type: 'success', text: 'Đã sao chép khóa bí mật 2FA vào bộ nhớ tạm.' });
+                                }).catch(() => {});
+                              }}
+                            >
+                              Sao chép
+                            </button>
                           </p>
                         </div>
                         <div className="form-group">
@@ -344,9 +365,19 @@ const SecurityCenter: React.FC = () => {
                             required
                           />
                         </div>
-                        <button type="submit" className="btn-primary" disabled={busy}>
-                          Xác nhận & Bật 2FA
-                        </button>
+                        <div style={{ display: 'flex', gap: 10 }}>
+                          <button type="submit" className="btn-primary" disabled={busy}>
+                            Xác nhận & Bật 2FA
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-outline"
+                            disabled={busy}
+                            onClick={() => { setQrData(null); setOtpCode(''); setMsg(null); }}
+                          >
+                            Hủy
+                          </button>
+                        </div>
                       </form>
                     )}
                   </>

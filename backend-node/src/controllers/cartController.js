@@ -80,12 +80,30 @@ exports.getCart = async (req, res) => {
   }
 };
 
+// Tính tồn kho khả dụng (chỉ KIỂM TRA, tuyệt đối KHÔNG trừ kho ở bước giỏ hàng)
+const getAvailableStockForItem = (product, variantId, size) => {
+  if (!product) return 0;
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (variants.length > 0) {
+    let matched = null;
+    if (variantId !== undefined && variantId !== null && Number(variantId) > 0) {
+      matched = variants.find((v) => Number(v.id) === Number(variantId));
+    }
+    if (!matched && size) {
+      matched = variants.find((v) => String(v.size || '').trim() === String(size).trim());
+    }
+    if (matched) return Math.max(0, Number(matched.stockQuantity) || 0);
+    return Math.max(0, variants.reduce((s, v) => s + (Number(v.stockQuantity) || 0), 0));
+  }
+  return Math.max(0, Number(product.stockQuantity) || 0);
+};
+
 // POST /api/carts/items
 exports.addToCart = async (req, res) => {
   try {
     const userId = req.user.id;
     const { productId, variantId, quantity, size } = req.body;
-    const qty = Math.max(1, Number(quantity) || 1);
+    const qty = Math.max(1, Math.floor(Number(quantity) || 1));
 
     const product = await Product.findOne({ id: Number(productId) });
     if (!product) return res.status(404).json({ message: 'Sản phẩm không tồn tại' });
@@ -103,8 +121,19 @@ exports.addToCart = async (req, res) => {
       (normVariantId !== null ? Number(i.variantId) === normVariantId : (i.size || '') === (size || ''))
     );
 
+    const availableStock = getAvailableStockForItem(product, normVariantId, size);
+    const nextQty = (existingItem ? Number(existingItem.quantity) || 0 : 0) + qty;
+    if (availableStock <= 0) {
+      return res.status(400).json({ message: `Sản phẩm ${product.name} hiện đã hết hàng.` });
+    }
+    if (nextQty > availableStock) {
+      return res.status(400).json({
+        message: `Sản phẩm ${product.name} chỉ còn ${availableStock} sản phẩm trong kho (giỏ của bạn hiện có ${existingItem ? existingItem.quantity : 0}).`
+      });
+    }
+
     if (existingItem) {
-      existingItem.quantity += qty;
+      existingItem.quantity = nextQty;
     } else {
       const maxItemId = cart.items.reduce((max, i) => Math.max(max, i.id || 0), 0);
       cart.items.push({
@@ -157,7 +186,21 @@ exports.updateQuantity = async (req, res) => {
     if (Number(quantity) <= 0) {
       cart.items.splice(idx, 1);
     } else {
-      cart.items[idx].quantity = Number(quantity);
+      const targetItem = cart.items[idx];
+      const desiredQty = Math.floor(Number(quantity));
+      const product = await Product.findOne({ id: Number(targetItem.productId) });
+      if (product) {
+        const availableStock = getAvailableStockForItem(product, targetItem.variantId, targetItem.size);
+        if (availableStock <= 0) {
+          return res.status(400).json({ message: `Sản phẩm ${product.name} hiện đã hết hàng.` });
+        }
+        if (desiredQty > availableStock) {
+          return res.status(400).json({
+            message: `Sản phẩm ${product.name} chỉ còn ${availableStock} sản phẩm trong kho.`
+          });
+        }
+      }
+      targetItem.quantity = desiredQty;
     }
 
     await cart.save();

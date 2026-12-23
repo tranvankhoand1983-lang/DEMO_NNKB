@@ -115,8 +115,37 @@ exports.updateCustomer = async (req, res) => {
 
     if (fullName) { user.fullName = fullName; user.name = fullName; }
     if (phone !== undefined) user.phone = phone;
-    if (role) user.role = role;
-    if (typeof isActive === 'boolean') user.isActive = isActive;
+
+    const isSelf = req.user && String(req.user.id) === String(user.id);
+    let shouldRevokeSessions = false;
+
+    if (role !== undefined && role !== null && String(role).trim()) {
+      const normalizedRole = String(role).trim().toLowerCase();
+      if (!['customer', 'staff', 'admin'].includes(normalizedRole)) {
+        return res.status(400).json({ message: 'Vai trò không hợp lệ (chỉ chấp nhận customer, staff, admin).' });
+      }
+      if (isSelf && normalizedRole !== String(user.role || '').toLowerCase()) {
+        return res.status(400).json({ message: 'Không thể tự thay đổi vai trò của tài khoản quản trị đang đăng nhập.' });
+      }
+      if (normalizedRole !== String(user.role || '').toLowerCase()) {
+        user.role = normalizedRole;
+        shouldRevokeSessions = true;
+      }
+    }
+
+    if (typeof isActive === 'boolean') {
+      if (isSelf && isActive === false) {
+        return res.status(400).json({ message: 'Không thể tự khóa tài khoản quản trị đang đăng nhập.' });
+      }
+      if (isActive === false && user.isActive !== false) {
+        shouldRevokeSessions = true;
+      }
+      user.isActive = isActive;
+    }
+
+    if (shouldRevokeSessions) {
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+    }
 
     await user.save();
     res.json({
@@ -136,6 +165,9 @@ exports.updateCustomer = async (req, res) => {
 // PATCH /api/customers/:id/toggle-status
 exports.toggleStatus = async (req, res) => {
   try {
+    if (req.user && String(req.user.id) === String(req.params.id)) {
+      return res.status(400).json({ message: 'Không thể tự khóa tài khoản quản trị đang đăng nhập.' });
+    }
     const user = await User.findOne({ id: req.params.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
     user.isActive = !user.isActive;
@@ -152,6 +184,9 @@ exports.toggleStatus = async (req, res) => {
 // DELETE /api/customers/:id
 exports.deleteCustomer = async (req, res) => {
   try {
+    if (req.user && String(req.user.id) === String(req.params.id)) {
+      return res.status(400).json({ message: 'Không thể tự xóa tài khoản quản trị đang đăng nhập.' });
+    }
     const user = await User.findOne({ id: req.params.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy khách hàng' });
 
