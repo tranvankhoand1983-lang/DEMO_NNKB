@@ -11,9 +11,38 @@ interface Order {
   lastName: string;
   totalAmount: number;
   orderStatus: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
   createdAt: string;
   items: any[];
 }
+
+const normalizeStatusLabel = (status: string) => {
+  const s = (status || '').trim();
+  if (s === 'Pending') return 'Chờ xác nhận';
+  if (s === 'Confirmed' || s === 'Processing') return 'Chờ lấy hàng';
+  if (s === 'Shipping') return 'Chờ giao hàng';
+  if (s === 'Completed') return 'Hoàn tất';
+  if (s === 'Cancelled') return 'Hủy';
+  return s;
+};
+
+const getAllowedNextStatuses = (order: Order): string[] => {
+  const cur = normalizeStatusLabel(order.orderStatus);
+  const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
+  const isPaid = (order.paymentStatus || '').toLowerCase() === 'paid';
+
+  if (cur === 'Hoàn tất' || cur === 'Hủy') return [];
+  if (!isCod && !isPaid) return ['Hủy'];
+
+  const transitions: Record<string, string[]> = {
+    'Chờ thanh toán': ['Hủy'],
+    'Chờ xác nhận': ['Chờ lấy hàng', 'Hủy'],
+    'Chờ lấy hàng': ['Chờ giao hàng', 'Hủy'],
+    'Chờ giao hàng': ['Hoàn tất', 'Hủy']
+  };
+  return transitions[cur] || [];
+};
 
 const OrderList: React.FC = () => {
   const location = useLocation();
@@ -52,12 +81,14 @@ const OrderList: React.FC = () => {
   };
 
   const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'Pending': return '#f59e0b';
-      case 'Confirmed': return '#3b82f6';
-      case 'Shipping': return '#8b5cf6';
-      case 'Completed': return '#10b981';
-      case 'Cancelled': return '#ef4444';
+    const s = normalizeStatusLabel(status);
+    switch (s) {
+      case 'Chờ thanh toán': return '#d97706';
+      case 'Chờ xác nhận': return '#f59e0b';
+      case 'Chờ lấy hàng': return '#3b82f6';
+      case 'Chờ giao hàng': return '#8b5cf6';
+      case 'Hoàn tất': return '#10b981';
+      case 'Hủy': return '#ef4444';
       default: return '#6b7280';
     }
   };
@@ -83,43 +114,44 @@ const OrderList: React.FC = () => {
           <tbody>
             {isLoading ? (
               <tr><td colSpan={6} style={{ textAlign: 'center' }}>Đang tải...</td></tr>
-            ) : (orders && Array.isArray(orders) && orders.length > 0) ? orders.map(o => (
+            ) : (orders && Array.isArray(orders) && orders.length > 0) ? orders.map(o => {
+              const currentLabel = normalizeStatusLabel(o.orderStatus);
+              const nextOptions = getAllowedNextStatuses(o);
+              const isTerminal = nextOptions.length === 0;
+              return (
               <tr key={o.id}>
                 <td>#{o.id}</td>
                 <td style={{ fontWeight: 600 }}>{o.firstName} {o.lastName}</td>
                 <td>{new Intl.NumberFormat('vi-VN').format(o.totalAmount)}₫</td>
                 <td>{new Date(o.createdAt).toLocaleDateString('vi-VN')}</td>
                 <td>
-                  <span className="badge" style={{ backgroundColor: getStatusColor(o.orderStatus), color: 'white' }}>
-                    {(() => {
-                      const s = (o.orderStatus || '');
-                      if (s === 'Pending') return 'Chờ xác nhận';
-                      if (s === 'Confirmed') return 'Chờ lấy hàng';
-                      if (s === 'Processing') return 'Chờ lấy hàng';
-                      if (s === 'Shipping') return 'Chờ giao hàng';
-                      if (s === 'Completed') return 'Hoàn tất';
-                      if (s === 'Cancelled') return 'Hủy';
-                      return o.orderStatus;
-                    })()}
+                  <span className="badge" style={{ backgroundColor: getStatusColor(currentLabel), color: 'white' }}>
+                    {currentLabel}
                   </span>
                 </td>
                 <td>
-                  <select 
-                    className="status-select"
-                    value={o.orderStatus}
-                    onChange={(e) => updateStatus(o.id, e.target.value)}
-                    style={{ padding: '4px 8px', borderRadius: '4px', border: '1px solid #ddd' }}
-                  >
-                    <option value="Chờ thanh toán">Chờ thanh toán</option>
-                    <option value="Chờ xác nhận">Chờ xác nhận</option>
-                    <option value="Chờ lấy hàng">Chờ lấy hàng</option>
-                    <option value="Chờ giao hàng">Chờ giao hàng</option>
-                    <option value="Hoàn tất">Hoàn tất</option>
-                    <option value="Hủy">Hủy</option>
-                  </select>
+                  {isTerminal ? (
+                    <span style={{ fontSize: 12, color: '#888', fontStyle: 'italic' }}>Đã kết thúc</span>
+                  ) : (
+                    <select
+                      className="status-select"
+                      value={currentLabel}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val !== currentLabel) updateStatus(o.id, val);
+                      }}
+                      style={{ padding: '4px 8px', borderRadius: '4px', border: '1px solid #ddd' }}
+                    >
+                      <option value={currentLabel}>{currentLabel}</option>
+                      {nextOptions.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  )}
                 </td>
               </tr>
-            )) : (
+              );
+            }) : (
               <tr><td colSpan={6} style={{ textAlign: 'center' }}>Không có đơn hàng nào</td></tr>
             )}
           </tbody>

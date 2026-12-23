@@ -26,7 +26,14 @@ const AdminMessages: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [lastEmailStatus, setLastEmailStatus] = useState<string>('');
 
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+
+  const scrollMessagesToBottom = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, []);
 
   const fetchConversations = useCallback(async () => {
     try {
@@ -79,7 +86,7 @@ const AdminMessages: React.FC = () => {
         } else {
           setMessages(res.data.messages || []);
           markStoreRead(convId);
-          setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+          setTimeout(scrollMessagesToBottom, 80);
         }
       } catch (err) {
         console.error('Lỗi tải tin nhắn khách hàng:', err);
@@ -128,7 +135,7 @@ const AdminMessages: React.FC = () => {
         if (message.senderRole === 'customer') {
           markStoreRead(conversation.id);
         }
-        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+        setTimeout(scrollMessagesToBottom, 60);
       }
     });
 
@@ -179,7 +186,7 @@ const AdminMessages: React.FC = () => {
         setLastEmailStatus(`✔ Đã lưu tin nhắn (Email gặp lỗi gửi và đã lưu hàng đợi thử lại: ${res.data.email.error}).`);
       }
 
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      setTimeout(scrollMessagesToBottom, 60);
     } catch (err: any) {
       showNotification(err.response?.data?.message || 'Không thể gửi phản hồi.', 'error');
     } finally {
@@ -280,7 +287,7 @@ const AdminMessages: React.FC = () => {
                 </div>
               </div>
 
-              <div className="admin-chat-messages">
+              <div className="admin-chat-messages" ref={messagesContainerRef}>
                 {hasMore && (
                   <div style={{ textAlign: 'center', marginBottom: 14 }}>
                     <button
@@ -307,7 +314,6 @@ const AdminMessages: React.FC = () => {
                     />
                   ))
                 )}
-                <div ref={bottomRef} />
               </div>
 
               {lastEmailStatus && (

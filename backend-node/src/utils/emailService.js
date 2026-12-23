@@ -11,6 +11,26 @@ const isSmtpConfigured = () => {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 };
 
+const isEmailConfigured = () => {
+  return Boolean(
+    process.env.BREVO_API_KEY ||
+    process.env.RESEND_API_KEY ||
+    process.env.EMAIL_WEBHOOK_URL ||
+    isSmtpConfigured()
+  );
+};
+
+const parseSender = () => {
+  const rawFrom = String(process.env.SMTP_FROM || '').trim();
+  const fallbackEmail = String(process.env.EMAIL_FROM || process.env.SMTP_USER || 'no-reply@tranminhnguyet005.id.vn').trim();
+  const match = rawFrom.match(/^"?([^"<]+?)"?\s*<([^>]+)>$/);
+  if (match) {
+    return { name: match[1].trim(), email: match[2].trim(), formatted: `"${match[1].trim()}" <${match[2].trim()}>` };
+  }
+  const email = rawFrom.includes('@') ? rawFrom : fallbackEmail;
+  return { name: 'VELMORA Jewelry', email, formatted: `"VELMORA Jewelry" <${email}>` };
+};
+
 let cachedTransporter = null;
 const getTransporter = () => {
   if (!isSmtpConfigured()) return null;
@@ -27,10 +47,96 @@ const getTransporter = () => {
       user: String(process.env.SMTP_USER || '').trim(),
       pass: String(process.env.SMTP_PASS || '').replace(/\s+/g, '')
     },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000
+    connectionTimeout: 6000,
+    greetingTimeout: 6000
   });
   return cachedTransporter;
+};
+
+// Gửi email qua HTTPS (cổng 443 — không bị Render Free chặn SMTP) hoặc fallback sang SMTP cục bộ
+const deliverEmail = async ({ to, subject, text, html }) => {
+  const sender = parseSender();
+
+  // Ưu tiên 1: Brevo HTTP API (miễn phí 300 email/ngày qua HTTPS 443, chỉ cần xác minh Gmail sender)
+  if (process.env.BREVO_API_KEY) {
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': String(process.env.BREVO_API_KEY).trim()
+      },
+      body: JSON.stringify({
+        sender: { name: sender.name, email: sender.email },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        textContent: text || subject
+      })
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Brevo API error (${resp.status}): ${errBody.slice(0, 180)}`);
+    }
+    return { provider: 'brevo_http' };
+  }
+
+  // Ưu tiên 2: Resend HTTP API (miễn phí 3.000 email/tháng qua HTTPS 443)
+  if (process.env.RESEND_API_KEY) {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${String(process.env.RESEND_API_KEY).trim()}`
+      },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM || sender.formatted,
+        to: [to],
+        subject,
+        html,
+        text: text || subject
+      })
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Resend API error (${resp.status}): ${errBody.slice(0, 180)}`);
+    }
+    return { provider: 'resend_http' };
+  }
+
+  // Ưu tiên 3: Google Apps Script Webhook (gửi bằng chính Gmail qua HTTPS 443)
+  if (process.env.EMAIL_WEBHOOK_URL) {
+    const resp = await fetch(String(process.env.EMAIL_WEBHOOK_URL).trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        secret: process.env.EMAIL_WEBHOOK_SECRET || '',
+        to,
+        subject,
+        text: text || subject,
+        html,
+        senderName: sender.name
+      })
+    });
+    const bodyText = await resp.text().catch(() => '');
+    if (!resp.ok || (bodyText && bodyText.includes('"ok":false'))) {
+      throw new Error(`Email Webhook error (${resp.status}): ${bodyText.slice(0, 180)}`);
+    }
+    return { provider: 'gmail_webhook' };
+  }
+
+  // Fallback 4: Nodemailer SMTP (chạy trực tiếp ở máy local / máy chủ mở cổng 587/465)
+  const transporter = getTransporter();
+  if (!transporter) {
+    throw new Error('Chưa cấu hình dịch vụ gửi email');
+  }
+  await transporter.sendMail({
+    from: sender.formatted,
+    to,
+    subject,
+    text: text || subject,
+    html
+  });
+  return { provider: 'smtp' };
 };
 
 const escapeHtml = (str) =>
@@ -117,7 +223,7 @@ const sendTrackedEmail = async ({
       textBody,
       referenceId,
       eventKey: key,
-      status: isSmtpConfigured() ? 'pending' : 'skipped_unconfigured',
+      status: isEmailConfigured() ? 'pending' : 'skipped_unconfigured',
       attempts: 0
     });
   } catch (err) {
@@ -128,18 +234,16 @@ const sendTrackedEmail = async ({
     throw err;
   }
 
-  const transporter = getTransporter();
-  if (!transporter) {
+  if (!isEmailConfigured()) {
     logDoc.status = 'skipped_unconfigured';
-    logDoc.lastError = 'Chưa cấu hình SMTP_HOST / SMTP_USER / SMTP_PASS trong biến môi trường backend-node/.env';
+    logDoc.lastError = 'Chưa cấu hình Email API (BREVO_API_KEY / RESEND_API_KEY / EMAIL_WEBHOOK_URL) hoặc SMTP';
     await logDoc.save();
     return { sent: false, configured: false, log: logDoc };
   }
 
   try {
     logDoc.attempts += 1;
-    await transporter.sendMail({
-      from: process.env.SMTP_FROM || `"VELMORA Jewelry" <${process.env.SMTP_USER}>`,
+    await deliverEmail({
       to: normalizedEmail,
       subject,
       text: textBody || subject,
@@ -152,7 +256,7 @@ const sendTrackedEmail = async ({
     return { sent: true, configured: true, log: logDoc };
   } catch (err) {
     logDoc.status = 'failed';
-    logDoc.lastError = err.message || 'SMTP send error';
+    logDoc.lastError = err.message || 'Email send error';
     await logDoc.save();
     console.error(`[EmailService] Gửi email thất bại (${normalizedEmail}):`, err.message);
     return { sent: false, configured: true, error: err.message, log: logDoc };
@@ -304,9 +408,7 @@ const sendPasswordResetEmail = async ({ user, resetToken, tokenId }) => {
 
 // Thử gửi lại các email từng thất bại (tối đa 3 lần)
 const retryFailedEmails = async () => {
-  if (!isSmtpConfigured()) return { retried: 0, succeeded: 0 };
-  const transporter = getTransporter();
-  if (!transporter) return { retried: 0, succeeded: 0 };
+  if (!isEmailConfigured()) return { retried: 0, succeeded: 0 };
 
   const failedLogs = await EmailLog.find({
     status: 'failed',
@@ -317,8 +419,7 @@ const retryFailedEmails = async () => {
   for (const log of failedLogs) {
     try {
       log.attempts += 1;
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM || `"VELMORA Jewelry" <${process.env.SMTP_USER}>`,
+      await deliverEmail({
         to: log.recipientEmail,
         subject: log.subject,
         text: log.textBody || log.subject,
@@ -339,6 +440,7 @@ const retryFailedEmails = async () => {
 
 module.exports = {
   isSmtpConfigured,
+  isEmailConfigured,
   getFrontendBaseUrl,
   sendTrackedEmail,
   sendStoreChatReplyEmail,

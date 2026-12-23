@@ -195,12 +195,12 @@ const ResetPasswordPage: React.FC = () => {
                   {showPass ? 'Ẩn' : 'Hiện'}
                 </button>
               </div>
-              <div style={{ fontSize: '11px', color: '#666', marginTop: '6px', display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
-                <span style={{ color: newPassword.length >= 12 ? '#27ae60' : '#888' }}>✓ &ge; 12 ký tự</span>
-                <span style={{ color: /[A-Z]/.test(newPassword) ? '#27ae60' : '#888' }}>✓ Chữ hoa</span>
-                <span style={{ color: /[a-z]/.test(newPassword) ? '#27ae60' : '#888' }}>✓ Chữ thường</span>
-                <span style={{ color: /\d/.test(newPassword) ? '#27ae60' : '#888' }}>✓ Số</span>
-                <span style={{ color: /[^A-Za-z0-9\s]/.test(newPassword) ? '#27ae60' : '#888' }}>✓ Ký tự đặc biệt</span>
+              <div style={{ fontSize: '11px', color: '#c0392b', marginTop: '6px', display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
+                <span style={{ color: newPassword.length >= 12 ? '#27ae60' : '#c0392b' }}>✓ &ge; 12 ký tự</span>
+                <span style={{ color: /[A-Z]/.test(newPassword) ? '#27ae60' : '#c0392b' }}>✓ Chữ hoa</span>
+                <span style={{ color: /[a-z]/.test(newPassword) ? '#27ae60' : '#c0392b' }}>✓ Chữ thường</span>
+                <span style={{ color: /\d/.test(newPassword) ? '#27ae60' : '#c0392b' }}>✓ Số</span>
+                <span style={{ color: /[^A-Za-z0-9\s]/.test(newPassword) ? '#27ae60' : '#c0392b' }}>✓ Ký tự đặc biệt</span>
                 <span
                   style={{
                     color:
@@ -210,7 +210,7 @@ const ResetPasswordPage: React.FC = () => {
                       !SIMPLE_PATTERN_REGEX.test(newPassword) &&
                       !COMMON_LEAKED_PASSWORDS.has(newPassword.toLowerCase())
                         ? '#27ae60'
-                        : '#888',
+                        : '#c0392b',
                   }}
                 >
                   ✓ Không phổ biến / trùng cũ

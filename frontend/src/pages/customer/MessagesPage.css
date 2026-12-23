@@ -54,6 +54,7 @@
   padding: 16px 22px;
   background: #1c1b19;
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .messages-header__brand {
@@ -99,9 +100,26 @@
 
 .messages-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #c9a96e #f2eee8;
   padding: 20px 22px;
   background: #faf9f7;
+}
+
+.messages-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.messages-body::-webkit-scrollbar-track {
+  background: #f2eee8;
+}
+
+.messages-body::-webkit-scrollbar-thumb {
+  background: #c9a96e;
+  border-radius: 4px;
 }
 
 .messages-load-more {
@@ -181,6 +199,7 @@
   padding: 14px 18px;
   background: #fff;
   border-top: 1px solid #ece6dd;
+  flex-shrink: 0;
 }
 
 .messages-composer__input {

@@ -128,6 +128,7 @@ exports.getAllOrders = async (req, res) => {
       totalAmount: o.totalAmount,
       orderStatus: o.orderStatus || o.status,
       paymentStatus: o.paymentStatus,
+      paymentMethod: o.paymentMethod,
       createdAt: o.createdAt,
       items: o.items || []
     })));
@@ -408,10 +409,36 @@ exports.placeOrder = async (req, res) => {
   }
 };
 
+// Chuẩn hóa trạng thái cũ (tiếng Anh) sang tiếng Việt và khóa luồng chuyển trạng thái 1 chiều chuẩn thực tế
+const normalizeOrderStatus = (raw) => {
+  const s = String(raw || '').trim();
+  const map = {
+    Pending: 'Chờ xác nhận',
+    pending: 'Chờ xác nhận',
+    Confirmed: 'Chờ lấy hàng',
+    Processing: 'Chờ lấy hàng',
+    Shipping: 'Chờ giao hàng',
+    Completed: 'Hoàn tất',
+    completed: 'Hoàn tất',
+    Cancelled: 'Hủy',
+    cancelled: 'Hủy'
+  };
+  return map[s] || s;
+};
+
+const ALLOWED_ORDER_TRANSITIONS = {
+  'Chờ thanh toán': ['Hủy'],
+  'Chờ xác nhận': ['Chờ lấy hàng', 'Hủy'],
+  'Chờ lấy hàng': ['Chờ giao hàng', 'Hủy'],
+  'Chờ giao hàng': ['Hoàn tất', 'Hủy'],
+  'Hoàn tất': [],
+  'Hủy': []
+};
+
 // PATCH /api/orders/:id/status (Admin) & PUT /api/orders/:id
 exports.updateOrderStatus = async (req, res) => {
   try {
-    const newStatus = req.body.status || req.body.orderStatus;
+    const newStatus = normalizeOrderStatus(req.body.status || req.body.orderStatus);
     const allowedStatuses = ['Chờ thanh toán', 'Chờ xác nhận', 'Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất', 'Hủy'];
     if (!allowedStatuses.includes(newStatus)) {
       return res.status(400).json({ message: 'Trạng thái không hợp lệ: ' + newStatus });
@@ -420,22 +447,39 @@ exports.updateOrderStatus = async (req, res) => {
     const order = await Order.findOne({ id: req.params.id });
     if (!order) return res.status(404).json({ message: 'Đơn hàng không tồn tại' });
 
-    const prevStatus = order.orderStatus || order.status;
+    const prevStatus = normalizeOrderStatus(order.orderStatus || order.status);
     const wasPaid = (order.paymentStatus || '').toLowerCase() === 'paid';
     const isCod = (order.paymentMethod || '').toLowerCase() === 'cod';
     const cancelReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
 
-    // Bảo vệ logic thanh toán online: không cho phép chuyển đơn PayOS chưa thanh toán sang trạng thái xác nhận/lấy hàng/giao hàng/hoàn tất
-    if (!isCod && !wasPaid && ['Chờ xác nhận', 'Chờ lấy hàng', 'Chờ giao hàng', 'Hoàn tất'].includes(newStatus)) {
+    if (newStatus === prevStatus) {
+      return res.json({ message: 'Trạng thái đơn hàng không thay đổi', status: order.orderStatus, paymentStatus: order.paymentStatus });
+    }
+
+    // Khóa cứng đơn đã kết thúc (Hoàn tất / Hủy)
+    if (prevStatus === 'Hoàn tất' || prevStatus === 'Hủy') {
       return res.status(400).json({
-        message: 'Đơn hàng thanh toán trực tuyến chưa được cổng PayOS xác nhận thanh toán, không thể chuyển sang trạng thái này.'
+        message: `Đơn hàng đã ở trạng thái kết thúc (${prevStatus}), không thể thay đổi trạng thái nữa.`
+      });
+    }
+
+    // Bảo vệ logic thanh toán online: không cho phép chuyển đơn PayOS chưa thanh toán sang bước tiếp theo
+    if (!isCod && !wasPaid && newStatus !== 'Hủy') {
+      return res.status(400).json({
+        message: 'Đơn hàng thanh toán trực tuyến chưa được cổng PayOS xác nhận thanh toán, chỉ có thể giữ Chờ thanh toán hoặc Hủy.'
+      });
+    }
+
+    // Kiểm tra máy trạng thái 1 chiều (cấm lùi trạng thái, cấm nhảy cóc)
+    const allowedNext = ALLOWED_ORDER_TRANSITIONS[prevStatus] || [];
+    if (!allowedNext.includes(newStatus)) {
+      return res.status(400).json({
+        message: `Không thể chuyển trạng thái từ "${prevStatus}" sang "${newStatus}". Chỉ cho phép chuyển theo đúng trình tự một chiều (${allowedNext.join(' hoặc ')}).`
       });
     }
 
     if (newStatus === 'Hủy' && prevStatus !== 'Hủy') {
       await adjustVariantStock(order.items || [], +1);
-    } else if (newStatus !== 'Hủy' && prevStatus === 'Hủy') {
-      await adjustVariantStock(order.items || [], -1);
     }
 
     let refunded = 0;

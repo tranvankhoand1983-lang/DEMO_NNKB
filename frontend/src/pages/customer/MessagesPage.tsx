@@ -28,7 +28,13 @@ const MessagesPage: React.FC = () => {
   const [attachedProduct, setAttachedProduct] = useState<any>(null);
   const [attachedSize, setAttachedSize] = useState<string>('');
 
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesBodyRef = useRef<HTMLDivElement>(null);
+  const scrollMessagesToBottom = useCallback(() => {
+    const el = messagesBodyRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, []);
   const hasAutoOpenedAuthRef = useRef(false);
   const convIdParam = searchParams.get('conversation') || '';
   const productIdParam = searchParams.get('productId') || '';
@@ -96,7 +102,7 @@ const MessagesPage: React.FC = () => {
           if (res.data.conversation?.id) {
             markRead(res.data.conversation.id);
           }
-          setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+          setTimeout(scrollMessagesToBottom, 80);
         }
       } catch (err: any) {
         if (err.response?.status === 403) {
@@ -129,7 +135,7 @@ const MessagesPage: React.FC = () => {
       if (message.senderRole !== 'customer' && updatedConv?.id) {
         markRead(updatedConv.id);
       }
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      setTimeout(scrollMessagesToBottom, 60);
     });
 
     const unsubRead = subscribeReadReceipts(({ conversationId, reader }) => {
@@ -175,7 +181,7 @@ const MessagesPage: React.FC = () => {
         nextParams.delete('size');
         setSearchParams(nextParams, { replace: true });
       }
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      setTimeout(scrollMessagesToBottom, 60);
     } catch (err: any) {
       showNotification(err.response?.data?.message || 'Không thể gửi tin nhắn.', 'error');
     } finally {
@@ -226,7 +232,7 @@ const MessagesPage: React.FC = () => {
 
         {accessWarning && <div className="messages-warning">{accessWarning}</div>}
 
-        <div className="messages-body">
+        <div className="messages-body" ref={messagesBodyRef}>
           {hasMore && (
             <div className="messages-load-more">
               <button
@@ -255,7 +261,6 @@ const MessagesPage: React.FC = () => {
               />
             ))
           )}
-          <div ref={bottomRef} />
         </div>
 
         {/* Thanh xem trước sản phẩm đính kèm khi bấm "Bạn thắc mắc về sản phẩm?" */}

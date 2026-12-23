@@ -556,12 +556,12 @@ const AuthModal: React.FC = () => {
                   </button>
                 </div>
                 {authTab === 'register' && (
-                  <div style={{ fontSize: '11px', color: '#666', marginTop: '6px', lineHeight: 1.5, display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
-                    <span style={{ color: password.length >= 12 ? '#27ae60' : '#888' }}>✓ &ge; 12 ký tự</span>
-                    <span style={{ color: /[A-Z]/.test(password) ? '#27ae60' : '#888' }}>✓ Chữ hoa</span>
-                    <span style={{ color: /[a-z]/.test(password) ? '#27ae60' : '#888' }}>✓ Chữ thường</span>
-                    <span style={{ color: /\d/.test(password) ? '#27ae60' : '#888' }}>✓ Số</span>
-                    <span style={{ color: /[^A-Za-z0-9\s]/.test(password) ? '#27ae60' : '#888' }}>✓ Ký tự đặc biệt</span>
+                  <div style={{ fontSize: '11px', color: '#c0392b', marginTop: '6px', lineHeight: 1.5, display: 'flex', flexWrap: 'wrap', gap: '4px 10px' }}>
+                    <span style={{ color: password.length >= 12 ? '#27ae60' : '#c0392b' }}>✓ &ge; 12 ký tự</span>
+                    <span style={{ color: /[A-Z]/.test(password) ? '#27ae60' : '#c0392b' }}>✓ Chữ hoa</span>
+                    <span style={{ color: /[a-z]/.test(password) ? '#27ae60' : '#c0392b' }}>✓ Chữ thường</span>
+                    <span style={{ color: /\d/.test(password) ? '#27ae60' : '#c0392b' }}>✓ Số</span>
+                    <span style={{ color: /[^A-Za-z0-9\s]/.test(password) ? '#27ae60' : '#c0392b' }}>✓ Ký tự đặc biệt</span>
                     <span
                       style={{
                         color:
@@ -571,7 +571,7 @@ const AuthModal: React.FC = () => {
                           !SIMPLE_PATTERN_REGEX.test(password) &&
                           !COMMON_LEAKED_PASSWORDS.has(password.toLowerCase())
                             ? '#27ae60'
-                            : '#888',
+                            : '#c0392b',
                       }}
                     >
                       ✓ Không phổ biến / đơn giản
