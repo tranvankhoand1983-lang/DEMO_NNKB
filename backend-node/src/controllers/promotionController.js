@@ -9,6 +9,15 @@ const {
 const removeDiacritics = (text = '') =>
   text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
 
+const normalizePromoDate = (val, isEnd = false) => {
+  if (val === null || val === '') return null;
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+    // Ngày từ input type="date" luôn hiểu theo giờ Việt Nam (GMT+7): bắt đầu 00:00:00, kết thúc 23:59:59
+    return new Date(`${val.trim()}T${isEnd ? '23:59:59' : '00:00:00'}+07:00`);
+  }
+  return val;
+};
+
 const pickPromotionFields = (body = {}) => {
   const allowed = [
     'name',
@@ -26,7 +35,11 @@ const pickPromotionFields = (body = {}) => {
   ];
   const out = {};
   for (const k of allowed) {
-    if (body[k] !== undefined) out[k] = body[k];
+    if (body[k] !== undefined) {
+      if (k === 'startDate') out[k] = normalizePromoDate(body[k], false);
+      else if (k === 'endDate') out[k] = normalizePromoDate(body[k], true);
+      else out[k] = body[k];
+    }
   }
   return out;
 };
