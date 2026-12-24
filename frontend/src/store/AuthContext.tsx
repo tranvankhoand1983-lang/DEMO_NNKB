@@ -43,7 +43,7 @@ interface AuthContextType {
   ) => Promise<AuthActionResult>;
   loginWithGoogle: (token: string) => Promise<boolean>;
   register: (name: string, email: string, password: string) => Promise<AuthActionResult>;
-  updateUser: (data: Partial<Pick<User, 'name' | 'email'>>) => void;
+  updateUser: (data: Partial<Pick<User, 'name' | 'email' | 'phone' | 'address'>>) => void;
   logout: () => void;
 }
 
@@ -89,6 +89,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: userData.id.toString(),
       name: userName,
       email: userData.email,
+      phone: userData.phone || '',
+      address: userData.address || userData.defaultAddress || '',
       avatar:
         userData.avatar ||
         userData.avatarUrl ||
@@ -244,7 +246,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [persistSession]
   );
 
-  const updateUser = useCallback((data: Partial<Pick<User, 'name' | 'email'>>) => {
+  const updateUser = useCallback((data: Partial<Pick<User, 'name' | 'email' | 'phone' | 'address'>>) => {
     setUser((prev) => {
       if (!prev) return prev;
       const updated = { ...prev, ...data };

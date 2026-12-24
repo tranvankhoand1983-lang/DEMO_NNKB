@@ -3,11 +3,22 @@ import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import './Dashboard.css';
 
+interface TrendItem {
+  value: string;
+  up: boolean;
+}
+
 interface DashboardStats {
   totalRevenue: number;
   totalOrders: number;
   totalProducts: number;
   totalCustomers: number;
+  trends?: {
+    revenue: TrendItem;
+    orders: TrendItem;
+    products: TrendItem;
+    customers: TrendItem;
+  };
   recentOrders: any[];
 }
 
@@ -39,7 +50,8 @@ const Dashboard: React.FC = () => {
       label: 'Tổng doanh thu', 
       value: new Intl.NumberFormat('vi-VN').format(data.totalRevenue) + '₫', 
       color: '#c9a96e',
-      trend: '15.2%', trendUp: true,
+      trend: data.trends?.revenue?.value ?? '0%',
+      trendUp: data.trends?.revenue?.up ?? true,
       link: '/admin/orders',
       icon: <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
     },
@@ -47,7 +59,8 @@ const Dashboard: React.FC = () => {
       label: 'Đơn hàng', 
       value: data.totalOrders.toString(), 
       color: '#27ae60',
-      trend: '8.4%', trendUp: true,
+      trend: data.trends?.orders?.value ?? '0%',
+      trendUp: data.trends?.orders?.up ?? true,
       link: '/admin/orders',
       icon: <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 01-8 0"/></svg>
     },
@@ -55,7 +68,8 @@ const Dashboard: React.FC = () => {
       label: 'Sản phẩm', 
       value: data.totalProducts.toString(), 
       color: '#2980b9',
-      trend: '1.2%', trendUp: false,
+      trend: data.trends?.products?.value ?? '0%',
+      trendUp: data.trends?.products?.up ?? true,
       link: '/admin/products',
       icon: <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
     },
@@ -63,7 +77,8 @@ const Dashboard: React.FC = () => {
       label: 'Khách hàng', 
       value: data.totalCustomers.toString(), 
       color: '#8e44ad',
-      trend: '24.5%', trendUp: true,
+      trend: data.trends?.customers?.value ?? '0%',
+      trendUp: data.trends?.customers?.up ?? true,
       link: '/admin/customers',
       icon: <svg width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
     },

@@ -15,19 +15,57 @@ const isRevenueOrder = (o) => {
   return st !== 'hủy' && st !== 'cancelled' && (st === 'hoàn tất' || st === 'completed' || ps === 'paid');
 };
 
-// GET /api/statistics/dashboard (Khớp 100% C# Dashboard.tsx)
+const calcTrend = (currentVal, previousVal) => {
+  const cur = Number(currentVal) || 0;
+  const prev = Number(previousVal) || 0;
+  if (prev === 0) {
+    if (cur === 0) return { value: '0%', up: true };
+    return { value: '+100%', up: true };
+  }
+  const pct = ((cur - prev) / prev) * 100;
+  const rounded = Math.abs(Math.round(pct * 10) / 10);
+  return {
+    value: `${rounded}%`,
+    up: pct >= 0
+  };
+};
+
+// GET /api/statistics/dashboard (Số liệu & % tăng trưởng tính thực tế từ MongoDB)
 exports.getDashboardStats = async (req, res) => {
   try {
-    const [totalOrders, totalProducts, totalCustomers, allOrders] = await Promise.all([
+    const now = Date.now();
+    const d30 = new Date(now - 30 * 24 * 3600 * 1000);
+    const d60 = new Date(now - 60 * 24 * 3600 * 1000);
+
+    const [
+      totalOrders,
+      totalProducts,
+      totalCustomers,
+      allOrders,
+      prodsCurr,
+      prodsPrev,
+      usersCurr,
+      usersPrev
+    ] = await Promise.all([
       Order.countDocuments(),
       Product.countDocuments(),
       User.countDocuments(),
-      Order.find().sort({ createdAt: -1 })
+      Order.find().sort({ createdAt: -1 }),
+      Product.countDocuments({ createdAt: { $gte: d30 } }),
+      Product.countDocuments({ createdAt: { $gte: d60, $lt: d30 } }),
+      User.countDocuments({ createdAt: { $gte: d30 } }),
+      User.countDocuments({ createdAt: { $gte: d60, $lt: d30 } })
     ]);
 
     const totalRevenue = allOrders
       .filter(isRevenueOrder)
       .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+
+    const ordersCurr = allOrders.filter(o => o.createdAt && new Date(o.createdAt) >= d30);
+    const ordersPrev = allOrders.filter(o => o.createdAt && new Date(o.createdAt) >= d60 && new Date(o.createdAt) < d30);
+
+    const revCurr = ordersCurr.filter(isRevenueOrder).reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
+    const revPrev = ordersPrev.filter(isRevenueOrder).reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
 
     const recentOrders = allOrders.slice(0, 10).map(o => ({
       id: o.id,
@@ -42,6 +80,12 @@ exports.getDashboardStats = async (req, res) => {
       totalOrders,
       totalCustomers,
       totalProducts,
+      trends: {
+        revenue: calcTrend(revCurr, revPrev),
+        orders: calcTrend(ordersCurr.length, ordersPrev.length),
+        products: calcTrend(prodsCurr, prodsPrev),
+        customers: calcTrend(usersCurr, usersPrev)
+      },
       recentOrders
     });
   } catch (err) {

@@ -244,9 +244,9 @@ exports.disable2FA = async (req, res) => {
     const user = await User.findOne({ id: req.user.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản' });
 
-    const ok = user.password && user.password.startsWith('$2')
+    const ok = Boolean(user.password && user.password.startsWith('$2'))
       ? await bcrypt.compare(String(password || ''), user.password)
-      : user.password === password;
+      : false;
     if (!ok) return res.status(400).json({ message: 'Mật khẩu hiện tại không đúng.' });
 
     user.twoFactorEnabled = false;
@@ -278,9 +278,9 @@ exports.updateStrongAdminPassword = async (req, res) => {
     const user = await User.findOne({ id: req.user.id });
     if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản' });
 
-    const ok = user.password && user.password.startsWith('$2')
+    const ok = Boolean(user.password && user.password.startsWith('$2'))
       ? await bcrypt.compare(String(currentPassword || ''), user.password)
-      : user.password === currentPassword;
+      : false;
     if (!ok) return res.status(400).json({ message: 'Mật khẩu hiện tại không chính xác.' });
 
     const pwCheck = validateAdminPassword(String(newPassword || ''));

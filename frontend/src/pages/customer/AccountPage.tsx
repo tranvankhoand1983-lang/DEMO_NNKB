@@ -15,14 +15,46 @@ const AccountPage: React.FC = () => {
   // Profile form state
   const [profileName, setProfileName] = useState(user?.name || '');
   const [profileEmail, setProfileEmail] = useState(user?.email || '');
+  const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [profileAddress, setProfileAddress] = useState(user?.address || '');
   const [profileSuccess, setProfileSuccess] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   React.useEffect(() => {
     if (user) {
       setProfileName(user.name || '');
       setProfileEmail(user.email || '');
+      setProfilePhone(user.phone || '');
+      setProfileAddress(user.address || '');
     }
   }, [user]);
+
+  // Đồng bộ hồ sơ thật từ MongoDB khi mở trang tài khoản
+  React.useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    api
+      .get('/account/profile')
+      .then((res) => {
+        if (cancelled || !res.data) return;
+        const p = res.data;
+        setProfileName(p.name || p.fullName || '');
+        setProfileEmail(p.email || '');
+        setProfilePhone(p.phone || '');
+        setProfileAddress(p.address || '');
+        updateUser({
+          name: p.name || p.fullName || user?.name || '',
+          phone: p.phone || '',
+          address: p.address || ''
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated]);
 
   // Password form state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -60,12 +92,38 @@ const AccountPage: React.FC = () => {
   const getInitials = (name: string) =>
     name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
 
-  const handleProfileSave = (e: React.FormEvent) => {
+  const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profileName.trim()) return;
-    updateUser({ name: profileName.trim(), email: profileEmail.trim() });
-    setProfileSuccess('Thông tin đã được cập nhật thành công.');
-    setTimeout(() => setProfileSuccess(''), 3000);
+    if (isSavingProfile) return;
+    setProfileError('');
+    setProfileSuccess('');
+
+    const trimmedName = profileName.trim();
+    if (trimmedName.length < 2) {
+      setProfileError('Họ và tên phải có ít nhất 2 ký tự.');
+      return;
+    }
+
+    setIsSavingProfile(true);
+    try {
+      const response = await api.put('/account/profile', {
+        fullName: trimmedName,
+        phone: profilePhone.trim(),
+        address: profileAddress.trim()
+      });
+      const updated = response.data?.user;
+      updateUser({
+        name: updated?.name || trimmedName,
+        phone: updated?.phone ?? profilePhone.trim(),
+        address: updated?.address ?? profileAddress.trim()
+      });
+      setProfileSuccess(response.data?.message || 'Thông tin cá nhân đã được lưu vào hệ thống.');
+      setTimeout(() => setProfileSuccess(''), 3500);
+    } catch (err: any) {
+      setProfileError(err.response?.data?.message || 'Không thể lưu thông tin cá nhân. Vui lòng thử lại.');
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
@@ -281,6 +339,28 @@ const AccountPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="account-form__group">
+                  <label className="account-form__label">Số Điện Thoại</label>
+                  <input
+                    type="tel"
+                    className="account-form__input"
+                    value={profilePhone}
+                    onChange={e => { setProfilePhone(e.target.value); setProfileError(''); }}
+                    placeholder="Nhập số điện thoại liên hệ (VD: 0912345678)"
+                    maxLength={25}
+                  />
+                </div>
+                <div className="account-form__group">
+                  <label className="account-form__label">Địa Chỉ Mặc Định</label>
+                  <input
+                    type="text"
+                    className="account-form__input"
+                    value={profileAddress}
+                    onChange={e => { setProfileAddress(e.target.value); setProfileError(''); }}
+                    placeholder="Số nhà, đường, quận/huyện, tỉnh/thành phố"
+                    maxLength={300}
+                  />
+                </div>
+                <div className="account-form__group">
                   <label className="account-form__label">Phương Thức Đăng Nhập</label>
                   <div className="account-form__badge">
                     {user.provider === 'google'
@@ -289,10 +369,16 @@ const AccountPage: React.FC = () => {
                   </div>
                 </div>
 
+                {profileError && <p className="account-form__field-error">{profileError}</p>}
                 {profileSuccess && <p className="account-form__success">{profileSuccess}</p>}
                 <div className="account-form__actions">
-                  <button type="submit" className="btn-primary" style={{ padding: '14px 36px', fontSize: '12px', letterSpacing: '2px' }}>
-                    Lưu Thay Đổi
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={isSavingProfile}
+                    style={{ padding: '14px 36px', fontSize: '12px', letterSpacing: '2px', opacity: isSavingProfile ? 0.6 : 1 }}
+                  >
+                    {isSavingProfile ? 'Đang lưu...' : 'Lưu Thay Đổi'}
                   </button>
                 </div>
               </form>

@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const Conversation = require('../models/Conversation');
 const PasswordResetToken = require('../models/PasswordResetToken');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -132,8 +133,10 @@ const sendAuth = (req, res, user, extraUserFields = {}) => {
     token,
     user: {
       id: user.id,
-      name: user.fullName,
+      name: user.fullName || user.name,
       email: user.email,
+      phone: user.phone || '',
+      address: user.defaultAddress || user.address || '',
       role: user.role,
       ...extraUserFields
     }
@@ -141,15 +144,12 @@ const sendAuth = (req, res, user, extraUserFields = {}) => {
 };
 
 const verifyPassword = async (plain, stored) => {
-  if (!stored) return false;
-  if (stored.startsWith('$2')) {
-    try {
-      return await bcrypt.compare(plain, stored);
-    } catch {
-      return stored === plain;
-    }
+  if (!stored || typeof plain !== 'string' || !String(stored).startsWith('$2')) return false;
+  try {
+    return await bcrypt.compare(plain, stored);
+  } catch {
+    return false;
   }
-  return stored === plain;
 };
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -898,6 +898,92 @@ exports.resetPassword = async (req, res) => {
     return res.json({ message: 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới ngay bây giờ.' });
   } catch (err) {
     return res.status(500).json({ message: 'Không thể đặt lại mật khẩu lúc này.' });
+  }
+};
+
+// GET /api/account/profile — lấy hồ sơ thật của người dùng đang đăng nhập từ MongoDB
+exports.getProfile = async (req, res) => {
+  try {
+    const user = await User.findOne({ id: req.user.id }).select('-password -passwordHistory -twoFactorSecret').lean();
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    return res.json({
+      id: user.id,
+      name: user.fullName || user.name || '',
+      fullName: user.fullName || user.name || '',
+      email: user.email,
+      phone: user.phone || '',
+      address: user.defaultAddress || user.address || '',
+      avatar: user.avatar || null,
+      role: user.role,
+      provider: user.provider || 'email',
+      walletBalance: Number(user.walletBalance || 0)
+    });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể tải thông tin tài khoản.' });
+  }
+};
+
+// PUT /api/account/profile — cập nhật hồ sơ cá nhân an toàn (lọc trắng trường, lưu MongoDB thật)
+exports.updateProfile = async (req, res) => {
+  try {
+    const user = await User.findOne({ id: req.user.id });
+    if (!user) return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+
+    const body = req.body || {};
+    const rawName = body.fullName !== undefined ? body.fullName : body.name;
+    if (rawName !== undefined) {
+      if (typeof rawName !== 'string' || rawName.trim().length < 2 || rawName.trim().length > 100) {
+        return res.status(400).json({ message: 'Họ và tên phải từ 2 đến 100 ký tự.' });
+      }
+      user.fullName = rawName.trim();
+      user.name = rawName.trim();
+    }
+
+    if (body.phone !== undefined) {
+      if (typeof body.phone !== 'string') {
+        return res.status(400).json({ message: 'Số điện thoại không hợp lệ.' });
+      }
+      const cleanPhone = body.phone.trim();
+      if (cleanPhone && (cleanPhone.length > 25 || !/^[0-9+\-\s().]{8,25}$/.test(cleanPhone))) {
+        return res.status(400).json({ message: 'Số điện thoại không đúng định dạng.' });
+      }
+      user.phone = cleanPhone;
+    }
+
+    const rawAddress = body.address !== undefined ? body.address : body.defaultAddress;
+    if (rawAddress !== undefined) {
+      if (typeof rawAddress !== 'string' || rawAddress.trim().length > 300) {
+        return res.status(400).json({ message: 'Địa chỉ không được vượt quá 300 ký tự.' });
+      }
+      user.address = rawAddress.trim();
+      user.defaultAddress = rawAddress.trim();
+    }
+
+    await user.save();
+
+    // Đồng bộ tên hiển thị trên cuộc trò chuyện (nếu có)
+    await Conversation.updateOne(
+      { customerId: user.id },
+      { $set: { customerName: user.fullName || user.name } }
+    ).catch(() => {});
+
+    return res.json({
+      message: 'Thông tin cá nhân đã được lưu vào hệ thống thành công.',
+      user: {
+        id: user.id,
+        name: user.fullName || user.name || '',
+        fullName: user.fullName || user.name || '',
+        email: user.email,
+        phone: user.phone || '',
+        address: user.defaultAddress || user.address || '',
+        avatar: user.avatar || null,
+        role: user.role,
+        provider: user.provider || 'email',
+        walletBalance: Number(user.walletBalance || 0)
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể cập nhật thông tin cá nhân.' });
   }
 };
 

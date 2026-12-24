@@ -26,7 +26,7 @@ const INITIAL_FORM: CheckoutForm = {
 };
 
 const CheckoutPage: React.FC = () => {
-  const { state, subtotal, total, clearSelectedItems, applyDiscount, clearDiscount } = useCart();
+  const { state, subtotal, total, clearSelectedItems, applyDiscount, clearDiscount, openCart } = useCart();
   const { user, openAuth } = useAuth();
   const { showNotification } = useNotification();
 
@@ -274,7 +274,7 @@ const CheckoutPage: React.FC = () => {
 
           {/* Breadcrumb Steps */}
           <nav className="checkout-steps">
-            <Link to="/cart" className="checkout-step checkout-step--link">Giỏ hàng</Link>
+            <button type="button" className="checkout-step checkout-step--link" onClick={openCart}>Giỏ hàng</button>
             <span className="checkout-step__sep">›</span>
             <button
               className={`checkout-step ${step === 'shipping' ? 'checkout-step--active' : 'checkout-step--done'}`}

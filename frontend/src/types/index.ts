@@ -55,6 +55,8 @@ export interface User {
   id: string;
   name: string;
   email: string;
+  phone?: string;
+  address?: string;
   avatar?: string;
   provider: 'email' | 'google';
   role?: 'admin' | 'customer';

@@ -21,6 +21,7 @@ const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const Notification = require('../models/Notification');
 const EmailLog = require('../models/EmailLog');
+const ContactMessage = require('../models/ContactMessage');
 
 const BACKUPS_DIR = path.resolve(__dirname, '../../../database/backups');
 
@@ -43,7 +44,8 @@ const COLLECTIONS = [
   ['conversations', Conversation],
   ['messages', Message],
   ['notifications', Notification],
-  ['email_logs', EmailLog]
+  ['email_logs', EmailLog],
+  ['contact_messages', ContactMessage]
 ];
 
 const ensureDir = () => {

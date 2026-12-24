@@ -17,6 +17,7 @@ import {
   Home,
   Bell,
   Moon,
+  Sun,
   Search,
   TrendingUp
 } from 'lucide-react';
@@ -35,7 +36,16 @@ const AdminLayout: React.FC = () => {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => sessionStorage.getItem('velmora_admin_dark') === '1');
   const notifRef = useRef<HTMLDivElement>(null);
+
+  const toggleDarkMode = () => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      sessionStorage.setItem('velmora_admin_dark', next ? '1' : '0');
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -89,7 +99,7 @@ const AdminLayout: React.FC = () => {
   ];
 
   return (
-    <div className="admin-layout">
+    <div className={`admin-layout${darkMode ? ' admin-layout--dark' : ''}`}>
       {/* Sidebar */}
       <aside className="admin-sidebar">
         <div className="admin-sidebar__logo">
@@ -260,7 +270,15 @@ const AdminLayout: React.FC = () => {
                 </div>
               )}
             </div>
-            <button className="admin-header__btn"><Moon size={20} /></button>
+            <button
+              type="button"
+              className="admin-header__btn"
+              onClick={toggleDarkMode}
+              title={darkMode ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              aria-label={darkMode ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+            >
+              {darkMode ? <Sun size={20} /> : <Moon size={20} />}
+            </button>
           </div>
         </header>
 

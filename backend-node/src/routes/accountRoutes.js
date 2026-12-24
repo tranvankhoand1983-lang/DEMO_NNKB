@@ -10,6 +10,8 @@ router.post('/login', accountController.login);
 router.post('/force-change-password', accountController.forceChangePassword);
 router.post('/google-login', accountController.googleLogin);
 router.post('/logout', optionalAuth, accountController.logout);
+router.get('/profile', protect, accountController.getProfile);
+router.put('/profile', protect, accountController.updateProfile);
 router.put('/change-password', protect, accountController.changePassword);
 router.post('/change-password', protect, accountController.changePassword);
 router.post('/forgot-password', forgotPasswordLimiter, accountController.forgotPassword);

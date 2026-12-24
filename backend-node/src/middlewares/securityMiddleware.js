@@ -149,6 +149,67 @@ const resetPasswordLimiter = rateLimit({
   }
 });
 
+// Giới hạn tần suất gửi form Liên hệ (chống spam hộp thư cửa hàng)
+const contactLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn gửi lời nhắn liên hệ (chống spam)'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã gửi quá nhiều lời nhắn liên tiếp. Vui lòng thử lại sau 15 phút.'
+    });
+  }
+});
+
+// Bảo vệ chống CSRF cho các request thay đổi dữ liệu xác thực thuần bằng Cookie (không gửi Bearer token)
+const createCookieCsrfGuard = (isAllowedOriginFn) => (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  // Bỏ qua webhook máy chủ-máy chủ (PayOS xác thực bằng chữ ký số HMAC-SHA256)
+  if (req.originalUrl.startsWith('/api/payos/webhook') || req.originalUrl.startsWith('/api/payment/webhook')) {
+    return next();
+  }
+  const hasBearer = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+  const hasAuthCookie = Boolean(req.cookies && req.cookies.token);
+  if (!hasAuthCookie || hasBearer) return next();
+
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  let sourceOrigin = originHeader;
+  if (!sourceOrigin && refererHeader) {
+    try {
+      sourceOrigin = new URL(refererHeader).origin;
+    } catch {
+      sourceOrigin = '';
+    }
+  }
+
+  if (!sourceOrigin || !isAllowedOriginFn(sourceOrigin)) {
+    recordSecurityEvent({
+      eventType: 'CSRF_ORIGIN_BLOCKED',
+      severity: 'critical',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 403,
+      message: `Chặn yêu cầu nghi ngờ CSRF qua Cookie từ nguồn không hợp lệ: ${sourceOrigin || 'missing-origin'}`
+    });
+    return res.status(403).json({
+      message: 'Yêu cầu bị từ chối bởi cơ chế chống CSRF (nguồn gốc không hợp lệ).'
+    });
+  }
+  return next();
+};
+
 // 3. Bộ lọc chống XSS đệ quy sâu (deepSanitize)
 const sanitizeString = (str) => {
   if (typeof str !== 'string') return str;
@@ -245,6 +306,8 @@ module.exports = {
   apiLimiter,
   forgotPasswordLimiter,
   resetPasswordLimiter,
+  contactLimiter,
+  createCookieCsrfGuard,
   sanitizeXSS,
   auditAdminActions,
   verifyPayOSSignature

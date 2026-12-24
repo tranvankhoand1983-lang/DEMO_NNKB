@@ -101,7 +101,7 @@ const Navbar: React.FC = () => {
     <>
       {/* Announcement Bar */}
       <div className="navbar-announcement">
-        <p>✦ Miễn phí vận chuyển cho đơn hàng trên 10.000.000₫ ✦</p>
+        <p>✦ Miễn phí vận chuyển cho đơn hàng từ 200.000₫ ✦</p>
       </div>
 
       {/* Main Navbar */}

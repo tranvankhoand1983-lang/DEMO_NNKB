@@ -15,6 +15,7 @@ const {
   preventNoSqlInjection,
   authLimiter,
   apiLimiter,
+  createCookieCsrfGuard,
   sanitizeXSS,
   auditAdminActions
 } = require('./middlewares/securityMiddleware');
@@ -41,6 +42,7 @@ const chatRoutes = require('./routes/chatRoutes');
 const messageRoutes = require('./routes/messageRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const securityRoutes = require('./routes/securityRoutes');
+const contactRoutes = require('./routes/contactRoutes');
 
 const app = express();
 const server = http.createServer(app);
@@ -102,7 +104,8 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 app.use(morgan('dev'));
 
-// 4. Tầng Triệt tiêu Lỗ hổng NoSQL Injection, XSS & Audit Log quản trị
+// 4. Tầng Triệt tiêu Lỗ hổng NoSQL Injection, XSS, CSRF Cookie & Audit Log quản trị
+app.use(createCookieCsrfGuard(isAllowedOrigin));
 app.use(preventNoSqlInjection);
 app.use(sanitizeXSS);
 app.use(auditAdminActions);
@@ -156,6 +159,7 @@ app.use('/api/chat', chatRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/security', securityRoutes);
+app.use('/api/contactmessages', contactRoutes);
 
 // Khởi tạo Socket.IO xác thực JWT cho nhắn tin hai chiều & thông báo realtime
 initSocketServer(server, allowedOrigins);

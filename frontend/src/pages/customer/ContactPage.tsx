@@ -43,19 +43,28 @@ const ContactPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     setStatus(null);
 
     try {
-      await api.post('/contactmessages', formData);
-      setStatus({ type: 'success', message: 'Cảm ơn bạn đã liên hệ! Chúng tôi sẽ phản hồi sớm nhất có thể.' });
+      const res = await api.post('/contactmessages', {
+        fullName: formData.fullName.trim(),
+        email: formData.email.trim(),
+        phone: formData.phone.trim(),
+        subject: formData.subject.trim(),
+        message: formData.message.trim()
+      });
+      setStatus({
+        type: 'success',
+        message: res.data?.message || 'Cảm ơn bạn đã liên hệ! Lời nhắn đã được lưu vào hệ thống và chúng tôi sẽ phản hồi sớm nhất.'
+      });
       setFormData({ fullName: '', email: '', phone: '', subject: '', message: '' });
     } catch (error: any) {
-      setTimeout(() => {
-        setStatus({ type: 'success', message: 'Cảm ơn bạn đã liên hệ! Chúng tôi sẽ phản hồi sớm nhất có thể.' });
-        setFormData({ fullName: '', email: '', phone: '', subject: '', message: '' });
-        setLoading(false);
-      }, 1000);
+      setStatus({
+        type: 'error',
+        message: error.response?.data?.message || 'Không thể gửi lời nhắn lúc này. Vui lòng kiểm tra thông tin và thử lại.'
+      });
     } finally {
       setLoading(false);
     }

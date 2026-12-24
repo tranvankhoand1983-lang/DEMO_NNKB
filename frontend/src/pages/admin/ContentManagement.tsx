@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../services/api';
 import './ContentManagement.css';
 
@@ -21,7 +22,19 @@ interface ShopSettings {
   instagramUrl?: string;
 }
 
+interface ContactMessageItem {
+  id: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  subject: string;
+  message: string;
+  status: 'new' | 'read' | 'replied';
+  createdAt: string;
+}
+
 const ContentManagement: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [banners, setBanners] = useState<Banner[]>([]);
   const [settings, setSettings] = useState<ShopSettings>({
     id: 1,
@@ -29,8 +42,14 @@ const ContentManagement: React.FC = () => {
     phone: '',
     workingHours: ''
   });
+  const [contacts, setContacts] = useState<ContactMessageItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'banners' | 'settings'>('banners');
+  const initialTab = searchParams.get('tab') === 'contacts'
+    ? 'contacts'
+    : searchParams.get('tab') === 'settings'
+      ? 'settings'
+      : 'banners';
+  const [activeTab, setActiveTab] = useState<'banners' | 'settings' | 'contacts'>(initialTab);
   const [showBannerModal, setShowBannerModal] = useState(false);
   const [editingBanner, setEditingBanner] = useState<Banner | null>(null);
   const [bannerForm, setBannerForm] = useState({
@@ -50,7 +69,34 @@ const ContentManagement: React.FC = () => {
   useEffect(() => {
     fetchBanners();
     fetchSettings();
+    fetchContacts();
   }, []);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'contacts' || tabParam === 'settings' || tabParam === 'banners') {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
+
+  const fetchContacts = async () => {
+    try {
+      const response = await api.get('/contactmessages');
+      setContacts(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error('Error fetching contact messages:', error);
+    }
+  };
+
+  const handleUpdateContactStatus = async (id: string, status: 'read' | 'replied') => {
+    try {
+      const res = await api.patch(`/contactmessages/${id}/status`, { status });
+      setContacts(prev => prev.map(item => item.id === id ? { ...item, status: res.data.status } : item));
+      showToast(status === 'replied' ? 'Đã đánh dấu đã phản hồi!' : 'Đã đánh dấu đã đọc!');
+    } catch (error: any) {
+      showToast(error.response?.data?.message || 'Không thể cập nhật trạng thái lời nhắn', 'error');
+    }
+  };
 
   const fetchBanners = async () => {
     try {
@@ -157,15 +203,21 @@ const ContentManagement: React.FC = () => {
         <div className="tab-navigation">
           <button
             className={`tab-btn ${activeTab === 'banners' ? 'active' : ''}`}
-            onClick={() => setActiveTab('banners')}
+            onClick={() => { setActiveTab('banners'); setSearchParams({ tab: 'banners' }, { replace: true }); }}
           >
             Banner & Quảng cáo
           </button>
           <button
             className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
-            onClick={() => setActiveTab('settings')}
+            onClick={() => { setActiveTab('settings'); setSearchParams({ tab: 'settings' }, { replace: true }); }}
           >
             Thông tin liên hệ
+          </button>
+          <button
+            className={`tab-btn ${activeTab === 'contacts' ? 'active' : ''}`}
+            onClick={() => { setActiveTab('contacts'); setSearchParams({ tab: 'contacts' }, { replace: true }); fetchContacts(); }}
+          >
+            Lời nhắn liên hệ ({contacts.filter(c => c.status === 'new').length})
           </button>
         </div>
       </div>
@@ -284,6 +336,87 @@ const ContentManagement: React.FC = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {activeTab === 'contacts' && (
+        <div className="content-management__content admin-card">
+          <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <h2>Lời nhắn từ trang Liên hệ ({contacts.length})</h2>
+              <p className="section-desc">Danh sách lời nhắn khách hàng gửi từ trang /contact (lưu thực tế trong MongoDB).</p>
+            </div>
+            <button type="button" className="btn-edit" onClick={fetchContacts}>Làm mới</button>
+          </div>
+
+          {contacts.length === 0 ? (
+            <p style={{ color: '#777', padding: '24px 0', textAlign: 'center' }}>Chưa có lời nhắn liên hệ nào.</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 12 }}>
+              {contacts.map((c) => (
+                <div
+                  key={c.id}
+                  style={{
+                    border: '1px solid #e6dfd4',
+                    borderLeft: c.status === 'new' ? '4px solid #c9a96e' : '4px solid #ddd',
+                    borderRadius: 8,
+                    padding: 16,
+                    background: c.status === 'new' ? '#fdfaf3' : '#fff'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                      <strong style={{ fontSize: 15 }}>{c.subject}</strong>
+                      <div style={{ fontSize: 13, color: '#555', marginTop: 4 }}>
+                        Người gửi: <strong>{c.fullName}</strong> · Email: <strong>{c.email}</strong>
+                        {c.phone ? ` · SĐT: ${c.phone}` : ''}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
+                        {new Date(c.createdAt).toLocaleString('vi-VN')}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: '4px 10px',
+                          borderRadius: 12,
+                          background: c.status === 'new' ? '#fff3cd' : c.status === 'replied' ? '#d4efdf' : '#eee',
+                          color: c.status === 'new' ? '#856404' : c.status === 'replied' ? '#1e8449' : '#555'
+                        }}
+                      >
+                        {c.status === 'new' ? 'Mới' : c.status === 'replied' ? 'Đã phản hồi' : 'Đã đọc'}
+                      </span>
+                      {c.status === 'new' && (
+                        <button
+                          type="button"
+                          className="btn-edit"
+                          style={{ padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => handleUpdateContactStatus(c.id, 'read')}
+                        >
+                          Đánh dấu đã đọc
+                        </button>
+                      )}
+                      {c.status !== 'replied' && (
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{ padding: '5px 12px', fontSize: 12 }}
+                          onClick={() => handleUpdateContactStatus(c.id, 'replied')}
+                        >
+                          Đã phản hồi
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p style={{ marginTop: 10, fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap', color: '#222' }}>
+                    {c.message}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

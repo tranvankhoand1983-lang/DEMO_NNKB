@@ -609,3 +609,49 @@ input[type=number] {
   appearance: textfield;
   -moz-appearance: textfield;
 }
+
+/* Admin Dark Mode */
+.admin-layout--dark {
+  background: #141518;
+  color: #e8e6e1;
+  --color-white: #1e2025;
+  --color-bg: #141518;
+  --color-surface: #262930;
+  --color-border: #323640;
+  --color-charcoal: #f2efe9;
+  --color-muted: #a6aab4;
+}
+
+.admin-layout--dark .admin-sidebar,
+.admin-layout--dark .admin-header,
+.admin-layout--dark .admin-card,
+.admin-layout--dark .admin-stat-card,
+.admin-layout--dark .admin-dashboard__section,
+.admin-layout--dark .admin-modal {
+  background: #1e2025;
+  border-color: #323640;
+  color: #e8e6e1;
+}
+
+.admin-layout--dark .admin-table th {
+  background: #252830;
+  color: #e8d29b;
+  border-color: #323640;
+}
+
+.admin-layout--dark .admin-table td {
+  border-color: #2c303a;
+  color: #e8e6e1;
+}
+
+.admin-layout--dark input,
+.admin-layout--dark select,
+.admin-layout--dark textarea {
+  background: #252830;
+  color: #f2efe9;
+  border-color: #3a3f4b;
+}
+
+.admin-layout--dark .admin-header__btn {
+  color: #e8d29b;
+}
