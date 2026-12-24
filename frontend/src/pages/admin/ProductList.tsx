@@ -125,6 +125,7 @@ const ProductList: React.FC = () => {
       stockQuantity: Number(formData.stockQuantity) || 0,
       images: formData.imageUrl ? [formData.imageUrl] : [],
       variants: formData.variants.map((v: any) => ({
+        ...(v.id && Number(v.id) > 0 ? { id: Number(v.id) } : {}),
         sku: v.sku,
         size: v.size,
         price: Number(v.price) || 0,

@@ -228,12 +228,18 @@ exports.placeOrder = async (req, res) => {
     let subtotal = 0;
     const orderItems = [];
     const orderedVariantIds = [];
+    const orderedCartItemIds = [];
+    const orderedProductIds = [];
 
     for (let idx = 0; idx < rawItems.length; idx++) {
       const it = rawItems[idx];
       const qty = Math.max(1, Number(it.quantity) || 1);
       const variantId = Number(it.productVariantId || it.variantId || 0);
       const productId = Number(it.productId || it.product?.id || 0);
+      const requestedSize = String(it.size || '').trim().toLowerCase();
+      if (it.cartItemId && Number(it.cartItemId) > 0) {
+        orderedCartItemIds.push(Number(it.cartItemId));
+      }
 
       let prod = null;
       let variant = null;
@@ -244,13 +250,17 @@ exports.placeOrder = async (req, res) => {
       if (!prod && productId > 0) {
         prod = await Product.findOne({ id: productId });
         if (prod && prod.variants && prod.variants.length > 0) {
-          variant = prod.variants[0];
+          variant =
+            (requestedSize && prod.variants.find(v => String(v.size || '').trim().toLowerCase() === requestedSize)) ||
+            prod.variants.find(v => (Number(v.stockQuantity) || 0) >= qty) ||
+            prod.variants[0];
         }
       }
 
       if (!prod) {
         return res.status(400).send(`Sản phẩm (Variant ID: ${variantId}) không tồn tại.`);
       }
+      orderedProductIds.push(Number(prod.id));
 
       const availableStock = variant ? (variant.stockQuantity || 0) : (prod.stockQuantity || 0);
       if (availableStock < qty) {
@@ -392,10 +402,13 @@ exports.placeOrder = async (req, res) => {
     });
 
     // Remove ordered items from user's cart
-    if (userId && orderedVariantIds.length > 0) {
+    if (userId && (orderedVariantIds.length > 0 || orderedCartItemIds.length > 0)) {
       const cart = await Cart.findOne({ userId });
       if (cart) {
-        cart.items = cart.items.filter(ci => !orderedVariantIds.includes(Number(ci.variantId)));
+        cart.items = cart.items.filter(ci =>
+          !orderedCartItemIds.includes(Number(ci.id)) &&
+          !orderedVariantIds.includes(Number(ci.variantId))
+        );
         await cart.save();
       }
     }

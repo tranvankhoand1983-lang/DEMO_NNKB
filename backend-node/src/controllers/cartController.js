@@ -1,11 +1,23 @@
 const Cart = require('../models/Cart');
 const Product = require('../models/Product');
 
+const resolveCartVariant = (ci, variants) => {
+  if (!Array.isArray(variants) || variants.length === 0) return null;
+  if (ci.variantId) {
+    const exact = variants.find(v => Number(v.id) === Number(ci.variantId));
+    if (exact) return exact;
+  }
+  if (ci.size) {
+    const sizeKey = String(ci.size).trim().toLowerCase();
+    const bySize = variants.find(v => String(v.size || '').trim().toLowerCase() === sizeKey);
+    if (bySize) return bySize;
+  }
+  return variants.find(v => (Number(v.stockQuantity) || 0) > 0) || variants[0] || null;
+};
+
 const formatCartItem = (ci, product) => {
   const variants = product ? (product.variants || []) : [];
-  const variant = ci.variantId
-    ? variants.find(v => Number(v.id) === Number(ci.variantId)) || null
-    : null;
+  const variant = resolveCartVariant(ci, variants);
   const images = product ? (product.images || []) : (ci.product?.images || []);
   const stockQuantity = product ? (product.stockQuantity || 0) : 0;
   const inStock = stockQuantity > 0 || variants.some(v => (v.stockQuantity || 0) > 0);
@@ -14,7 +26,7 @@ const formatCartItem = (ci, product) => {
     id: ci.id,
     quantity: ci.quantity,
     size: variant?.size || ci.size || undefined,
-    variantId: ci.variantId || variant?.id || undefined,
+    variantId: variant?.id || undefined,
     product: product ? {
       id: product.id,
       sku: product.sku,
@@ -69,6 +81,22 @@ exports.getCart = async (req, res) => {
     const productIds = [...new Set(cart.items.map(i => Number(i.productId)))];
     const products = await Product.find({ id: { $in: productIds } });
     const prodMap = new Map(products.map(p => [Number(p.id), p]));
+
+    // Tự động đồng bộ lại variantId cũ đã bị thay đổi khi Admin cập nhật biến thể sản phẩm
+    let cartHealed = false;
+    for (const ci of cart.items) {
+      const p = prodMap.get(Number(ci.productId));
+      if (!p) continue;
+      const resolved = resolveCartVariant(ci, p.variants || []);
+      if (resolved && Number(ci.variantId) !== Number(resolved.id)) {
+        ci.variantId = Number(resolved.id);
+        if (!ci.size && resolved.size) ci.size = resolved.size;
+        cartHealed = true;
+      }
+    }
+    if (cartHealed) {
+      await cart.save();
+    }
 
     const result = cart.items
       .filter(ci => prodMap.has(Number(ci.productId)))

@@ -196,6 +196,9 @@ const CheckoutPage: React.FC = () => {
         shippingMethod: form.shippingMethod,
         items: selectedItems.map(item => ({
           productVariantId: item.variant?.id ?? item.variantId ?? item.product?.variants?.[0]?.id ?? 0,
+          productId: item.product?.id ?? 0,
+          size: item.size || item.variant?.size || '',
+          cartItemId: item.id,
           quantity: item.quantity
         })),
         discountCode: state.discountCode

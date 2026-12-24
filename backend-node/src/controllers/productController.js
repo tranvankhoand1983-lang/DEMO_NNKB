@@ -213,10 +213,32 @@ exports.updateProduct = async (req, res) => {
     ]);
 
     let nextVarId = startVarId;
+    const existingVars = Array.isArray(existing.variants) ? existing.variants : [];
+    const usedIds = new Set();
+    const resolveExistingVariantId = (v) => {
+      if (v.id && Number(v.id) > 0 && !usedIds.has(Number(v.id))) {
+        usedIds.add(Number(v.id));
+        return Number(v.id);
+      }
+      const skuKey = String(v.sku || '').trim().toLowerCase();
+      const sizeKey = String(v.size || '').trim().toLowerCase();
+      const matched = existingVars.find((ev) => {
+        if (!ev.id || usedIds.has(Number(ev.id))) return false;
+        if (skuKey && String(ev.sku || '').trim().toLowerCase() === skuKey) return true;
+        if (sizeKey && String(ev.size || '').trim().toLowerCase() === sizeKey) return true;
+        return false;
+      });
+      if (matched) {
+        usedIds.add(Number(matched.id));
+        return Number(matched.id);
+      }
+      return nextVarId++;
+    };
+
     const variants = Array.isArray(dto.variants)
       ? dto.variants.map(v => ({
           ...pickVariantFields(v),
-          id: v.id && Number(v.id) > 0 ? Number(v.id) : nextVarId++,
+          id: resolveExistingVariantId(v),
           productId: id,
           stockQuantity: Number(v.stockQuantity) || 0,
           isSale: Boolean(v.isSale),
