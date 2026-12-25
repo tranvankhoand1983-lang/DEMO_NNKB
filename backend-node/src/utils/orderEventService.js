@@ -253,7 +253,7 @@ const notifyOrderCreated = async (order) => {
     eventType: 'order_created_pending',
     notificationType: 'order_created',
     eventTitle: `Đơn hàng ${order.id} đang chờ thanh toán`,
-    chatText: `Đơn hàng ${order.id} đã được tạo và đang chờ bạn hoàn tất thanh toán trong vòng 5 phút.`,
+    chatText: `Đơn hàng ${order.id} đã được tạo và đang chờ bạn hoàn tất thanh toán trong vòng 60 phút.`,
     notifMessage: `Đơn hàng ${order.id} (${formatVnd(order.totalAmount)}) đang chờ thanh toán trực tuyến.`,
     sendChatMessage: false,
     sendEmail: false
@@ -354,13 +354,13 @@ const notifyOrderStatusChanged = async (order, newStatus) => {
   });
 };
 
-// 5. Khi đơn hàng bị hủy (khách hủy / cửa hàng hủy / hệ thống hủy quá hạn 5 phút) + xử lý trạng thái hoàn tiền thực tế
+// 5. Khi đơn hàng bị hủy (khách hủy / cửa hàng hủy / hệ thống hủy quá hạn 60 phút) + xử lý trạng thái hoàn tiền thực tế
 const notifyOrderCancelled = async (order, { cancelledBy = 'customer', cancelReason = '', wasPaid = false, refundCompleted = false, refundAmount = 0 } = {}) => {
   const actorLabel =
     cancelledBy === 'admin'
       ? 'Cửa hàng VELMORA'
       : cancelledBy === 'system'
-      ? 'Hệ thống (quá hạn 5 phút chưa thanh toán)'
+      ? 'Hệ thống (quá hạn 60 phút chưa thanh toán)'
       : 'Khách hàng';
 
   let paymentNote = 'Đơn hàng chưa phát sinh thanh toán thành công, không phát sinh giao dịch hoàn tiền.';

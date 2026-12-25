@@ -36,9 +36,9 @@ const {
   notifyOrderStatusChanged,
   notifyOrderCancelled
 } = require('../utils/orderEventService');
-const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 phút chờ thanh toán
+const PAYMENT_TIMEOUT_MS = 60 * 60 * 1000; // 60 phút (1 tiếng) chờ thanh toán
 
-// Đồng bộ trạng thái & hạn thanh toán cho các đơn online chưa thanh toán, tự động hủy nếu quá 5 phút
+// Đồng bộ trạng thái & hạn thanh toán cho các đơn online chưa thanh toán, tự động hủy nếu quá 60 phút
 const syncAndExpireOrders = async () => {
   const now = new Date();
   const pendingOnline = await Order.find({
@@ -66,7 +66,7 @@ const syncAndExpireOrders = async () => {
       ord.status = 'Hủy';
       ord.paymentStatus = 'Failed';
       ord.cancelledBy = 'system';
-      ord.cancelReason = 'Quá thời hạn 5 phút chưa hoàn tất thanh toán';
+      ord.cancelReason = 'Quá thời hạn 60 phút chưa hoàn tất thanh toán';
       ord.cancelledAt = now;
       changed = true;
       justExpired = true;
