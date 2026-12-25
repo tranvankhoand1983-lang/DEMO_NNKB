@@ -43,8 +43,8 @@ const initSocketServer = (httpServer, allowedOrigins = []) => {
         return next(new Error('Unauthorized: missing token'));
       }
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      if (decoded.purpose === 'force_password_change') {
-        return next(new Error('Unauthorized: password rotation required'));
+      if (decoded.purpose === 'force_password_change' || decoded.purpose === 'login_2fa') {
+        return next(new Error('Unauthorized: incomplete login verification'));
       }
       const user = await User.findOne({ id: decoded.id || decoded.userId }).select('-password -passwordHistory -twoFactorSecret');
       if (!user || user.isActive === false) {

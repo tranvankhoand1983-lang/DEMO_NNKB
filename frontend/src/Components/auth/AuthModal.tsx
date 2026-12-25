@@ -30,9 +30,12 @@ const AuthModal: React.FC = () => {
   const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [requires2FA, setRequires2FA] = useState(false);
+  const [twoFactorToken, setTwoFactorToken] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [captchaData, setCaptchaData] = useState<CaptchaChallenge | null>(null);
   const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [captchaLoadError, setCaptchaLoadError] = useState(false);
   const [forceChangeInfo, setForceChangeInfo] = useState<{
     tempToken: string;
     passwordAgeDays?: number;
@@ -44,13 +47,16 @@ const AuthModal: React.FC = () => {
 
   // Khóa đồng bộ ngăn nhấn đúp / nhấn liên tiếp gửi nhiều request trùng nhau
   const submittingRef = useRef(false);
+  const captchaFetchingRef = useRef(false);
 
   const resetTransientStates = useCallback(() => {
     setIsForgotPassword(false);
     setRequires2FA(false);
+    setTwoFactorToken('');
     setOtpCode('');
     setCaptchaData(null);
     setCaptchaAnswer('');
+    setCaptchaLoadError(false);
     setForceChangeInfo(null);
     setNewAdminPassword('');
     setConfirmAdminPassword('');
@@ -88,26 +94,55 @@ const AuthModal: React.FC = () => {
     };
   }, [isAuthOpen, handleClose]);
 
-  const handleSwitchTab = (tab: 'login' | 'register') => {
-    if (isLoading) return;
-    setError('');
-    setSuccessMessage('');
-    setRequires2FA(false);
-    setOtpCode('');
-    setCaptchaData(null);
-    setCaptchaAnswer('');
-    setIsForgotPassword(false);
-    openAuth(tab);
-  };
-
-  const refreshCaptcha = async () => {
+  const fetchCaptcha = useCallback(async () => {
+    if (captchaFetchingRef.current) return;
+    captchaFetchingRef.current = true;
+    setCaptchaLoading(true);
+    setCaptchaLoadError(false);
     try {
       const res = await api.get('/account/captcha');
       setCaptchaData(res.data);
       setCaptchaAnswer('');
     } catch {
-      setError('Không thể tải lại mã CAPTCHA. Vui lòng thử lại.');
+      setCaptchaLoadError(true);
+    } finally {
+      setCaptchaLoading(false);
+      captchaFetchingRef.current = false;
     }
+  }, []);
+
+  // Tự động tải mã CAPTCHA ngay khi mở form Đăng nhập (trừ lúc đang ở bước 2FA / Quên mật khẩu / Đổi mật khẩu quản trị)
+  useEffect(() => {
+    if (
+      isAuthOpen &&
+      authTab === 'login' &&
+      !isForgotPassword &&
+      !requires2FA &&
+      !forceChangeInfo &&
+      !captchaData &&
+      !captchaLoadError
+    ) {
+      fetchCaptcha();
+    }
+  }, [isAuthOpen, authTab, isForgotPassword, requires2FA, forceChangeInfo, captchaData, captchaLoadError, fetchCaptcha]);
+
+  const handleSwitchTab = (tab: 'login' | 'register') => {
+    if (isLoading) return;
+    setError('');
+    setSuccessMessage('');
+    setRequires2FA(false);
+    setTwoFactorToken('');
+    setOtpCode('');
+    setCaptchaData(null);
+    setCaptchaAnswer('');
+    setCaptchaLoadError(false);
+    setIsForgotPassword(false);
+    openAuth(tab);
+  };
+
+  const refreshCaptcha = async () => {
+    setError('');
+    await fetchCaptcha();
   };
 
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
@@ -219,8 +254,18 @@ const AuthModal: React.FC = () => {
         setError(clientCheck.message || 'Thông tin đăng nhập không hợp lệ.');
         return;
       }
-      if (captchaData && !captchaAnswer.trim()) {
-        setError('Vui lòng nhập mã xác minh CAPTCHA.');
+      if (!requires2FA) {
+        if (!captchaData) {
+          setError('Đang tải mã xác minh CAPTCHA, vui lòng thử lại.');
+          fetchCaptcha();
+          return;
+        }
+        if (!captchaAnswer.trim()) {
+          setError('Vui lòng nhập mã xác minh CAPTCHA.');
+          return;
+        }
+      } else if (!otpCode.trim()) {
+        setError('Vui lòng nhập mã xác thực 2FA (6 chữ số).');
         return;
       }
 
@@ -231,13 +276,18 @@ const AuthModal: React.FC = () => {
           email,
           password,
           requires2FA ? otpCode : undefined,
-          captchaData ? { captchaId: captchaData.captchaId, captchaAnswer: captchaAnswer.trim() } : undefined
+          !requires2FA && captchaData ? { captchaId: captchaData.captchaId, captchaAnswer: captchaAnswer.trim() } : undefined,
+          requires2FA ? twoFactorToken : undefined
         );
         if (res.requires2FA) {
           setRequires2FA(true);
+          setTwoFactorToken(res.twoFactorToken || '');
+          setCaptchaData(null);
+          setCaptchaAnswer('');
           setError('');
         } else if (res.requiresPasswordChange && res.tempToken) {
           setRequires2FA(false);
+          setTwoFactorToken('');
           setOtpCode('');
           setCaptchaData(null);
           setCaptchaAnswer('');
@@ -250,8 +300,14 @@ const AuthModal: React.FC = () => {
           setError('');
         } else if (!res.success) {
           if (res.requiresCaptcha && res.captcha) {
+            if (requires2FA) {
+              setRequires2FA(false);
+              setTwoFactorToken('');
+              setOtpCode('');
+            }
             setCaptchaData(res.captcha);
             setCaptchaAnswer('');
+            setCaptchaLoadError(false);
           }
           setError(
             res.message ||
@@ -388,6 +444,9 @@ const AuthModal: React.FC = () => {
                   setForceChangeInfo(null);
                   setNewAdminPassword('');
                   setConfirmAdminPassword('');
+                  setCaptchaData(null);
+                  setCaptchaAnswer('');
+                  setCaptchaLoadError(false);
                   setError('');
                 }}
               >
@@ -448,6 +507,9 @@ const AuthModal: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setIsForgotPassword(false);
+                  setCaptchaData(null);
+                  setCaptchaAnswer('');
+                  setCaptchaLoadError(false);
                   setError('');
                   setSuccessMessage('');
                 }}
@@ -517,7 +579,18 @@ const AuthModal: React.FC = () => {
                   className="form-control"
                   placeholder="email@example.com"
                   value={email}
-                  onChange={(e) => { setEmail(e.target.value); setError(''); }}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError('');
+                    if (requires2FA) {
+                      setRequires2FA(false);
+                      setTwoFactorToken('');
+                      setOtpCode('');
+                      setCaptchaData(null);
+                      setCaptchaAnswer('');
+                      setCaptchaLoadError(false);
+                    }
+                  }}
                   required
                   autoComplete="email"
                 />
@@ -597,22 +670,43 @@ const AuthModal: React.FC = () => {
                 </div>
               )}
 
-              {authTab === 'login' && captchaData && (
+              {authTab === 'login' && !requires2FA && (
                 <div className="form-group">
                   <label htmlFor="auth-captcha">Xác minh bảo mật (CAPTCHA)</label>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-                    <img
-                      src={captchaData.imageDataUrl}
-                      alt="Mã xác minh CAPTCHA"
-                      style={{ height: '48px', borderRadius: '4px', border: '1px solid #e0d8cc' }}
-                    />
+                    {captchaData ? (
+                      <img
+                        src={captchaData.imageDataUrl}
+                        alt="Mã xác minh CAPTCHA"
+                        style={{ height: '48px', borderRadius: '4px', border: '1px solid #e0d8cc' }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          height: '48px',
+                          minWidth: '158px',
+                          borderRadius: '4px',
+                          border: '1px solid #e0d8cc',
+                          background: '#faf7f2',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '12px',
+                          color: captchaLoadError ? '#c0392b' : '#777',
+                          padding: '0 12px',
+                        }}
+                      >
+                        {captchaLoadError ? 'Không tải được mã' : 'Đang tải mã...'}
+                      </div>
+                    )}
                     <button
                       type="button"
                       className="btn-outline"
                       onClick={refreshCaptcha}
+                      disabled={captchaLoading || isLoading}
                       style={{ padding: '8px 12px', fontSize: '12px' }}
                     >
-                      Đổi mã
+                      {captchaLoading ? 'Đang tải...' : 'Đổi mã'}
                     </button>
                   </div>
                   <input

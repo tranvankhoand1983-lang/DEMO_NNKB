@@ -239,6 +239,7 @@ exports.login = async (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const otpCode = typeof req.body.otpCode === 'string' ? req.body.otpCode.trim() : '';
+    const twoFactorToken = typeof req.body.twoFactorToken === 'string' ? req.body.twoFactorToken.trim() : '';
     const captchaId = typeof req.body.captchaId === 'string' ? req.body.captchaId.trim() : '';
     const captchaAnswer = typeof req.body.captchaAnswer === 'string' ? req.body.captchaAnswer.trim() : '';
 
@@ -269,14 +270,31 @@ exports.login = async (req, res) => {
       });
     }
 
-    // 1. Kiểm tra yêu cầu CAPTCHA khi có nhiều lần đăng nhập thất bại trước đó
-    const needCaptcha = isCaptchaRequired(req.ip, email);
-    if (needCaptcha) {
+    // Kiểm tra xem đây có phải bước 2 nhập mã 2FA OTP hợp lệ (đã xác minh CAPTCHA + mật khẩu ở bước 1)
+    let isValid2FAStep2 = false;
+    if (otpCode && twoFactorToken && user && user.twoFactorEnabled && user.twoFactorSecret) {
+      try {
+        const decoded2FA = jwt.verify(twoFactorToken, process.env.JWT_SECRET);
+        if (
+          decoded2FA &&
+          decoded2FA.purpose === 'login_2fa' &&
+          decoded2FA.id === user.id &&
+          String(decoded2FA.email || '').toLowerCase() === String(user.email || '').toLowerCase()
+        ) {
+          isValid2FAStep2 = true;
+        }
+      } catch {
+        isValid2FAStep2 = false;
+      }
+    }
+
+    // 1. Bắt buộc xác minh CAPTCHA ngay từ lần đăng nhập đầu tiên (trừ bước 2 nhập 2FA đã qua bước 1 hợp lệ)
+    if (!isValid2FAStep2) {
       if (!captchaId || !captchaAnswer) {
         return res.status(403).json({
           requiresCaptcha: true,
           captcha: generateChallenge(),
-          message: 'Phát hiện nhiều lần đăng nhập thất bại. Vui lòng nhập mã xác minh CAPTCHA để tiếp tục.'
+          message: 'Vui lòng nhập mã xác minh CAPTCHA để đăng nhập.'
         });
       }
       const capCheck = verifyChallenge(captchaId, captchaAnswer);
@@ -302,7 +320,7 @@ exports.login = async (req, res) => {
     // 2. Chặn mật khẩu quá đơn giản ngay từ bước đăng nhập
     const pwCheck = validateUserPassword(password);
     if (!pwCheck.valid) {
-      const failCount = recordLoginFailure(req.ip, email);
+      recordLoginFailure(req.ip, email);
       const acctLock = user ? await recordAccountPasswordFailure(user, req, 'Mật khẩu không đạt chuẩn an toàn') : { locked: false };
       recordSecurityEvent({
         eventType: 'WEAK_PASSWORD_BLOCKED',
@@ -318,19 +336,20 @@ exports.login = async (req, res) => {
         return res.status(429).json({
           locked: true,
           retryAfterMinutes: acctLock.retryAfterMinutes,
+          requiresCaptcha: true,
+          captcha: generateChallenge(),
           message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
         });
       }
-      const resp = { message: pwCheck.message };
-      if (failCount >= 3) {
-        resp.requiresCaptcha = true;
-        resp.captcha = generateChallenge();
-      }
-      return res.status(400).json(resp);
+      return res.status(400).json({
+        message: pwCheck.message,
+        requiresCaptcha: true,
+        captcha: generateChallenge()
+      });
     }
 
     if (!user || !user.password) {
-      const failCount = recordLoginFailure(req.ip, email);
+      recordLoginFailure(req.ip, email);
       recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
         severity: 'warning',
@@ -341,17 +360,16 @@ exports.login = async (req, res) => {
         statusCode: 401,
         message: `Đăng nhập thất bại: không tìm thấy tài khoản (${email})`
       });
-      const resp = { message: 'Email hoặc mật khẩu không chính xác.' };
-      if (failCount >= 3) {
-        resp.requiresCaptcha = true;
-        resp.captcha = generateChallenge();
-      }
-      return res.status(401).json(resp);
+      return res.status(401).json({
+        message: 'Email hoặc mật khẩu không chính xác.',
+        requiresCaptcha: true,
+        captcha: generateChallenge()
+      });
     }
 
     const ok = await verifyPassword(password, user.password);
     if (!ok) {
-      const failCount = recordLoginFailure(req.ip, email);
+      recordLoginFailure(req.ip, email);
       const acctLock = await recordAccountPasswordFailure(user, req, 'Sai mật khẩu');
       recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
@@ -369,31 +387,42 @@ exports.login = async (req, res) => {
         return res.status(429).json({
           locked: true,
           retryAfterMinutes: acctLock.retryAfterMinutes,
+          requiresCaptcha: true,
+          captcha: generateChallenge(),
           message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút. Vui lòng thử lại sau hoặc dùng Quên mật khẩu.`
         });
       }
-      const resp = { message: 'Email hoặc mật khẩu không chính xác.' };
-      if (failCount >= 3) {
-        resp.requiresCaptcha = true;
-        resp.captcha = generateChallenge();
-      }
-      return res.status(401).json(resp);
+      return res.status(401).json({
+        message: 'Email hoặc mật khẩu không chính xác.',
+        requiresCaptcha: true,
+        captcha: generateChallenge()
+      });
     }
 
     if (!user.isActive) {
-      return res.status(401).json({ message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.' });
+      return res.status(401).json({
+        message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.',
+        requiresCaptcha: true,
+        captcha: generateChallenge()
+      });
     }
 
     // Xác thực 2 yếu tố (TOTP 2FA) nếu tài khoản đã bật
     if (user.twoFactorEnabled && user.twoFactorSecret) {
       if (!otpCode) {
+        const twoFactorStepToken = jwt.sign(
+          { id: user.id, userId: user.id, email: user.email, purpose: 'login_2fa' },
+          process.env.JWT_SECRET,
+          { expiresIn: '5m' }
+        );
         return res.status(200).json({
           requires2FA: true,
+          twoFactorToken: twoFactorStepToken,
           message: 'Vui lòng nhập mã xác thực 2FA (6 chữ số) từ ứng dụng Authenticator.'
         });
       }
       if (!verifyTotp(user.twoFactorSecret, otpCode)) {
-        const failCount = recordLoginFailure(req.ip, email);
+        recordLoginFailure(req.ip, email);
         const acctLock = await recordAccountPasswordFailure(user, req, 'Sai mã 2FA OTP');
         recordSecurityEvent({
           eventType: 'LOGIN_FAILED',
@@ -411,11 +440,13 @@ exports.login = async (req, res) => {
           return res.status(429).json({
             locked: true,
             retryAfterMinutes: acctLock.retryAfterMinutes,
+            requiresCaptcha: true,
+            captcha: generateChallenge(),
             message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do nhập sai xác thực quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
           });
         }
         const resp = { message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' };
-        if (failCount >= 3) {
+        if (!isValid2FAStep2) {
           resp.requiresCaptcha = true;
           resp.captcha = generateChallenge();
         }

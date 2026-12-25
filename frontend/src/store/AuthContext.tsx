@@ -13,6 +13,7 @@ export interface CaptchaChallenge {
 export interface AuthActionResult {
   success: boolean;
   requires2FA?: boolean;
+  twoFactorToken?: string;
   requiresPasswordChange?: boolean;
   requiresCaptcha?: boolean;
   captcha?: CaptchaChallenge;
@@ -34,7 +35,8 @@ interface AuthContextType {
     email: string,
     password: string,
     otpCode?: string,
-    captcha?: { captchaId: string; captchaAnswer: string }
+    captcha?: { captchaId: string; captchaAnswer: string },
+    twoFactorToken?: string
   ) => Promise<AuthActionResult>;
   completeForcePasswordChange: (
     tempToken: string,
@@ -111,7 +113,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       email: string,
       password: string,
       otpCode?: string,
-      captcha?: { captchaId: string; captchaAnswer: string }
+      captcha?: { captchaId: string; captchaAnswer: string },
+      twoFactorToken?: string
     ): Promise<AuthActionResult> => {
       if (inFlightRef.current) {
         return { success: false, message: 'Đang xử lý yêu cầu đăng nhập, vui lòng đợi...' };
@@ -126,6 +129,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const payload: any = { email: email.trim(), password };
         if (otpCode) payload.otpCode = otpCode;
+        if (twoFactorToken) payload.twoFactorToken = twoFactorToken;
         if (captcha?.captchaId && captcha?.captchaAnswer) {
           payload.captchaId = captcha.captchaId;
           payload.captchaAnswer = captcha.captchaAnswer;
@@ -133,7 +137,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const response = await api.post('/account/login', payload);
         if (response.data?.requires2FA) {
-          return { success: false, requires2FA: true, message: response.data.message };
+          return {
+            success: false,
+            requires2FA: true,
+            twoFactorToken: response.data.twoFactorToken,
+            message: response.data.message,
+          };
         }
         if (response.data?.requiresPasswordChange) {
           return {
