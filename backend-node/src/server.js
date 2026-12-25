@@ -43,6 +43,7 @@ const messageRoutes = require('./routes/messageRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const securityRoutes = require('./routes/securityRoutes');
 const contactRoutes = require('./routes/contactRoutes');
+const contractRoutes = require('./routes/contractRoutes');
 
 const app = express();
 const server = http.createServer(app);
@@ -160,16 +161,21 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/contactmessages', contactRoutes);
+app.use('/api/contracts', contractRoutes);
 
 // Khởi tạo Socket.IO xác thực JWT cho nhắn tin hai chiều & thông báo realtime
 initSocketServer(server, allowedOrigins);
 
 // Start Server
 const { expireOverdueOrders } = require('./controllers/orderController');
+const { expireOverdueContracts } = require('./utils/contractService');
 const { createBackup, listBackups } = require('./utils/backupService');
 setInterval(() => {
   expireOverdueOrders().catch(err => console.error('Auto-expire orders error:', err.message));
 }, 30000);
+setInterval(() => {
+  expireOverdueContracts().catch(err => console.error('Auto-expire contracts error:', err.message));
+}, 5 * 60 * 1000);
 
 // Tự động sao lưu định kỳ mỗi 24 tiếng (giữ bản sao lưu ngoại tuyến an toàn)
 setInterval(() => {

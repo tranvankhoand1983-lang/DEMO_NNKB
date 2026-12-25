@@ -22,6 +22,9 @@ const Message = require('../models/Message');
 const Notification = require('../models/Notification');
 const EmailLog = require('../models/EmailLog');
 const ContactMessage = require('../models/ContactMessage');
+const ContractTemplate = require('../models/ContractTemplate');
+const Contract = require('../models/Contract');
+const ContractAuditLog = require('../models/ContractAuditLog');
 
 const BACKUPS_DIR = path.resolve(__dirname, '../../../database/backups');
 
@@ -45,7 +48,10 @@ const COLLECTIONS = [
   ['messages', Message],
   ['notifications', Notification],
   ['email_logs', EmailLog],
-  ['contact_messages', ContactMessage]
+  ['contact_messages', ContactMessage],
+  ['contract_templates', ContractTemplate],
+  ['contracts', Contract],
+  ['contract_audit_logs', ContractAuditLog]
 ];
 
 const ensureDir = () => {

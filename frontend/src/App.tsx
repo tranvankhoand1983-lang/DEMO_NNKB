@@ -24,6 +24,7 @@ import CheckoutPage from './pages/customer/CheckoutPage';
 import CheckoutSuccess from './pages/customer/CheckoutSuccess';
 import FavoritesPage from './pages/customer/FavoritesPage';
 import OrdersPage from './pages/customer/OrdersPage';
+import ContractsPage from './pages/customer/ContractsPage';
 import MessagesPage from './pages/customer/MessagesPage';
 import ResetPasswordPage from './pages/customer/ResetPasswordPage';
 import AccountPage from './pages/customer/AccountPage';
@@ -39,6 +40,7 @@ import PromotionList from './pages/admin/PromotionList';
 import CustomerList from './pages/admin/CustomerList';
 import ContentManagement from './pages/admin/ContentManagement';
 import OrderList from './pages/admin/OrderList';
+import ContractManagement from './pages/admin/ContractManagement';
 import AdminPlaceholder from './pages/admin/AdminPlaceholder';
 import AIPrediction from './pages/admin/AIPrediction';
 import AdminMessages from './pages/admin/AdminMessages';
@@ -85,6 +87,7 @@ function AppContent() {
         <Route path="customers" element={<CustomerList />} />
         <Route path="content" element={<ContentManagement />} />
         <Route path="orders" element={<OrderList />} />
+        <Route path="contracts" element={<ContractManagement />} />
         <Route path="messages" element={<AdminMessages />} />
         <Route path="ai-prediction" element={<AIPrediction />} />
         <Route path="settings" element={<SecurityCenter />} />
@@ -103,6 +106,7 @@ function AppContent() {
               <Route path="/checkout" element={<CheckoutPage />} />
               <Route path="/checkout/success" element={<CheckoutSuccess />} />
               <Route path="/orders" element={<OrdersPage />} />
+              <Route path="/contracts" element={<ContractsPage />} />
               <Route path="/messages" element={<MessagesPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/favorites" element={<FavoritesPage />} />

@@ -17,7 +17,9 @@ const notificationSchema = new mongoose.Schema({
       'review',
       'promotion_new',
       'promotion_expiring',
-      'product_new'
+      'product_new',
+      'contact_message',
+      'contract_event'
     ],
     required: true
   },

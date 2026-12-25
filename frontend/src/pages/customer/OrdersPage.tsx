@@ -335,6 +335,16 @@ const OrdersPage: React.FC = () => {
                         Đã nhận được hàng
                       </button>
                     )}
+                    {order.paymentStatus?.toLowerCase() === 'paid' && (
+                      <Link
+                        to={`/contracts?orderId=${encodeURIComponent(order.id)}`}
+                        className="btn-outline"
+                        style={{ fontSize: '13px', padding: '8px 14px', textDecoration: 'none' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Hợp đồng điện tử
+                      </Link>
+                    )}
                     <button 
                       className="btn-invoice-link"
                       onClick={(e) => {

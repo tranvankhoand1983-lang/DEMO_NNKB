@@ -217,6 +217,78 @@ const contactLimiter = rateLimit({
   }
 });
 
+// Giới hạn tần suất gửi OTP xác nhận hợp đồng điện tử (chống spam hộp thư & brute-force)
+const contractOtpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      actorId: req.user?.id || null,
+      actorEmail: req.user?.email || null,
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn yêu cầu gửi OTP xác nhận hợp đồng điện tử'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã yêu cầu mã OTP quá nhiều lần liên tiếp. Vui lòng thử lại sau 15 phút.'
+    });
+  }
+});
+
+// Giới hạn tần suất gửi yêu cầu ký / từ chối hợp đồng điện tử
+const contractSignLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      actorId: req.user?.id || null,
+      actorEmail: req.user?.email || null,
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn thử ký/xác nhận hợp đồng điện tử'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã gửi quá nhiều yêu cầu xác nhận hợp đồng. Vui lòng thử lại sau ít phút.'
+    });
+  }
+});
+
+// Giới hạn tần suất tạo & tải PDF hợp đồng điện tử (bảo vệ RAM máy chủ)
+const contractPdfLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'RATE_LIMIT_HIT',
+      severity: 'warning',
+      actorId: req.user?.id || null,
+      actorEmail: req.user?.email || null,
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn tải xuống tệp PDF hợp đồng điện tử'
+    });
+    return res.status(429).json({
+      message: 'Bạn đã tải PDF hợp đồng quá nhiều lần liên tiếp. Vui lòng chờ vài phút rồi thử lại.'
+    });
+  }
+});
+
 // Bảo vệ chống CSRF cho các request thay đổi dữ liệu xác thực thuần bằng Cookie (không gửi Bearer token)
 const createCookieCsrfGuard = (isAllowedOriginFn) => (req, res, next) => {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
@@ -355,6 +427,9 @@ module.exports = {
   forgotPasswordLimiter,
   resetPasswordLimiter,
   contactLimiter,
+  contractOtpLimiter,
+  contractSignLimiter,
+  contractPdfLimiter,
   createCookieCsrfGuard,
   sanitizeXSS,
   auditAdminActions,

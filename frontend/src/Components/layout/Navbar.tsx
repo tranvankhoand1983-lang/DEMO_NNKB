@@ -157,6 +157,7 @@ const Navbar: React.FC = () => {
                     </div>
                     <Link to="/account" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>Tài khoản của tôi</Link>
                     <Link to="/orders" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>Đơn hàng</Link>
+                    <Link to="/contracts" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>Hợp đồng điện tử</Link>
                     <Link to="/messages" className="navbar__user-item" onClick={() => setUserMenuOpen(false)}>
                       Tin nhắn với cửa hàng {unreadMessages > 0 ? `(${unreadMessages})` : ''}
                     </Link>

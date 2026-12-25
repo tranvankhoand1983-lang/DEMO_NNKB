@@ -6,6 +6,10 @@ const Message = require('../models/Message');
 const Notification = require('../models/Notification');
 const { emitToUser, emitToStore } = require('./socketServer');
 const { sendOrderEventEmail } = require('./emailService');
+const {
+  autoCreateContractForPaidOrder,
+  syncContractOnOrderCancelled
+} = require('./contractService');
 
 const formatVnd = (n) => `${new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0))}₫`;
 
@@ -269,7 +273,7 @@ const notifyPaymentConfirmed = async (order, { transactionId = null, source = 'p
     ? `Đơn hàng ${order.id} đã được giao thành công và xác nhận thu tiền COD ${formatVnd(order.totalAmount)}. Cảm ơn bạn đã tin tưởng VELMORA!`
     : `Thanh toán cho đơn hàng ${order.id} với số tiền ${formatVnd(order.totalAmount)} đã được hệ thống xác minh thành công. Cửa hàng đang tiến hành chuẩn bị sản phẩm cho bạn!`;
 
-  return dispatchOrderEvent({
+  const paymentRes = await dispatchOrderEvent({
     order,
     eventKey: `payment_paid:${order.id}`,
     eventType: 'payment_paid',
@@ -283,6 +287,13 @@ const notifyPaymentConfirmed = async (order, { transactionId = null, source = 'p
     sendEmail: true,
     extraSnapshot: { transactionId }
   });
+
+  // Tự động tạo Hợp đồng mua bán trang sức điện tử CHỈ SAU KHI đơn hàng đã thanh toán thành công (Paid)
+  await autoCreateContractForPaidOrder(order).catch((e) =>
+    console.error('[Auto E-Contract Create Error]:', e.message)
+  );
+
+  return paymentRes;
 };
 
 // 3. Khi giao dịch thanh toán thất bại
@@ -382,6 +393,13 @@ const notifyOrderCancelled = async (order, { cancelledBy = 'customer', cancelRea
       refundedAt: refundCompleted ? (order.refundedAt || new Date()) : null
     }
   });
+
+  // Đồng bộ an toàn hợp đồng điện tử nếu đơn hàng bị hủy (chưa ký -> hủy; đã ký -> lập phụ lục thanh lý, giữ nguyên bản gốc)
+  await syncContractOnOrderCancelled(order, {
+    cancelledBy,
+    cancelReason,
+    refundAmount: refundCompleted ? refundAmount : 0
+  }).catch((e) => console.error('[Sync E-Contract Cancel Error]:', e.message));
 
   // Nếu thực sự đã hoàn tiền thành công vào tài khoản -> gửi thêm thông báo xác nhận hoàn tiền riêng biệt
   let refundRes = null;
