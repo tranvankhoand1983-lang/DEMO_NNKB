@@ -159,7 +159,7 @@ exports.createPaymentLink = async (req, res) => {
     order.status = 'Chờ thanh toán';
     order.paymentOrderCode = orderCode;
     if (!order.paymentExpiresAt) {
-      order.paymentExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      order.paymentExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
     }
     await order.save();
 
