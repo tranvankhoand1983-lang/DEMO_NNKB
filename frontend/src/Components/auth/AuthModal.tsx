@@ -50,6 +50,11 @@ const AuthModal: React.FC = () => {
   const captchaFetchingRef = useRef(false);
 
   const resetTransientStates = useCallback(() => {
+    setName('');
+    setEmail('');
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
     setIsForgotPassword(false);
     setRequires2FA(false);
     setTwoFactorToken('');
@@ -71,10 +76,11 @@ const AuthModal: React.FC = () => {
     closeAuth();
   }, [closeAuth, resetTransientStates]);
 
-  // Đóng bằng phím ESC + quản lý khóa cuộn body an toàn, không bao giờ bị kẹt overlay
+  // Đóng bằng phím ESC + quản lý khóa cuộn body an toàn + xóa sạch dữ liệu nhập khi đóng modal
   useEffect(() => {
     if (!isAuthOpen) {
       document.body.style.overflow = '';
+      resetTransientStates();
       return;
     }
 
@@ -92,7 +98,7 @@ const AuthModal: React.FC = () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isAuthOpen, handleClose]);
+  }, [isAuthOpen, handleClose, resetTransientStates]);
 
   const fetchCaptcha = useCallback(async () => {
     if (captchaFetchingRef.current) return;
@@ -570,7 +576,7 @@ const AuthModal: React.FC = () => {
             </div>
 
             {/* Form */}
-            <form className="auth-modal__form" onSubmit={handleSubmit}>
+            <form className="auth-modal__form" onSubmit={handleSubmit} autoComplete="off">
               {authTab === 'register' && (
                 <div className="form-group">
                   <label htmlFor="auth-name">Họ và tên</label>
@@ -582,7 +588,7 @@ const AuthModal: React.FC = () => {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
-                    autoComplete="name"
+                    autoComplete="off"
                   />
                 </div>
               )}
@@ -608,7 +614,7 @@ const AuthModal: React.FC = () => {
                     }
                   }}
                   required
-                  autoComplete="email"
+                  autoComplete="off"
                 />
               </div>
 
@@ -623,7 +629,7 @@ const AuthModal: React.FC = () => {
                     value={password}
                     onChange={(e) => { setPassword(e.target.value); setError(''); }}
                     required
-                    autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
+                    autoComplete="new-password"
                   />
                   <button
                     type="button"
