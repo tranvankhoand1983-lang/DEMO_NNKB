@@ -126,15 +126,18 @@ exports.getAllContracts = async (req, res) => {
         { customerEmail: rx }
       ];
     }
-    const contracts = await Contract.find(query).sort({ createdAt: -1 }).lean();
+    const [contracts, allStatusDocs] = await Promise.all([
+      Contract.find(query).sort({ createdAt: -1 }).lean(),
+      Contract.find({}, { status: 1 }).lean()
+    ]);
     const stats = {
-      total: contracts.length,
-      pendingCustomer: contracts.filter((c) => c.status === 'PendingCustomer').length,
-      pendingAdmin: contracts.filter((c) => c.status === 'PendingAdmin').length,
-      signed: contracts.filter((c) => c.status === 'Signed').length,
-      rejected: contracts.filter((c) => c.status === 'Rejected').length,
-      cancelled: contracts.filter((c) => c.status === 'Cancelled').length,
-      expired: contracts.filter((c) => c.status === 'Expired').length
+      total: allStatusDocs.length,
+      pendingCustomer: allStatusDocs.filter((c) => c.status === 'PendingCustomer').length,
+      pendingAdmin: allStatusDocs.filter((c) => c.status === 'PendingAdmin').length,
+      signed: allStatusDocs.filter((c) => c.status === 'Signed').length,
+      rejected: allStatusDocs.filter((c) => c.status === 'Rejected').length,
+      cancelled: allStatusDocs.filter((c) => c.status === 'Cancelled').length,
+      expired: allStatusDocs.filter((c) => c.status === 'Expired').length
     };
     return res.json({ contracts, stats });
   } catch (err) {
@@ -830,6 +833,9 @@ exports.adminReissueContract = async (req, res) => {
     contract.snapshot = nextSnapshot;
     contract.signatures = [];
     contract.signingOtp = null;
+    contract.rejectedReason = '';
+    contract.rejectedAt = null;
+    contract.rejectedBy = null;
     contract.contentHashSha256 = integrity.contentHashSha256;
     contract.integritySeal = integrity.integritySeal;
     contract.sealedAt = now;

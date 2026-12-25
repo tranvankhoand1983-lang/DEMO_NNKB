@@ -159,6 +159,12 @@ const ContractDetailModal: React.FC<Props> = ({ contract, mode, onClose, onUpdat
   const [auditData, setAuditData] = useState<any>(null);
 
   useEffect(() => {
+    setVerifyResult(null);
+    setShowAudit(false);
+    setAuditData(null);
+  }, [contract.id, contract.currentVersion, contract.status]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -672,7 +678,7 @@ const ContractDetailModal: React.FC<Props> = ({ contract, mode, onClose, onUpdat
                   value={customerOtp}
                   onChange={(e) => setCustomerOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   className="form-control"
-                  style={{ width: '210px', padding: '8px 12px', fontSize: '14px', letterSpacing: '3px' }}
+                  style={{ width: '250px', padding: '8px 12px', fontSize: '14px', letterSpacing: '1.5px' }}
                 />
                 <button
                   type="button"

@@ -165,18 +165,29 @@ const ContractManagement: React.FC = () => {
 
   return (
     <div className="admin-page">
-      <div className="admin-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          <h2 className="admin-title">Hợp Đồng Mua Bán Điện Tử (E-Contract)</h2>
-          <p style={{ fontSize: '13px', color: '#666', marginTop: '4px' }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          flexWrap: 'wrap',
+          gap: '14px',
+          marginBottom: '20px',
+          paddingBottom: '14px',
+          borderBottom: '1px solid #e8e2d8',
+        }}
+      >
+        <div style={{ minWidth: '280px', flex: '1 1 360px' }}>
+          <h2 className="admin-title" style={{ margin: 0 }}>Hợp Đồng Mua Bán Điện Tử (E-Contract)</h2>
+          <p style={{ fontSize: '13px', color: '#666', margin: '6px 0 0' }}>
             Tự động tạo sau khi đơn hàng thanh toán thành công • Ký 2 phía (OTP Khách + 2FA/Re-auth Admin) • Niêm phong SHA-256 & HMAC
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
           <button
             type="button"
             className={tab === 'contracts' ? 'btn-primary' : 'btn-outline'}
-            style={{ padding: '8px 16px', fontSize: '13px' }}
+            style={{ padding: '9px 16px', fontSize: '13px', whiteSpace: 'nowrap' }}
             onClick={() => setTab('contracts')}
           >
             Danh sách Hợp đồng ({stats.total})
@@ -184,7 +195,7 @@ const ContractManagement: React.FC = () => {
           <button
             type="button"
             className={tab === 'templates' ? 'btn-primary' : 'btn-outline'}
-            style={{ padding: '8px 16px', fontSize: '13px' }}
+            style={{ padding: '9px 16px', fontSize: '13px', whiteSpace: 'nowrap' }}
             onClick={() => setTab('templates')}
           >
             Mẫu Điều Khoản
@@ -269,7 +280,9 @@ const ContractManagement: React.FC = () => {
               <div className="admin-loading">Đang tải danh sách hợp đồng...</div>
             ) : contracts.length === 0 ? (
               <div style={{ padding: '40px', textAlign: 'center', color: '#666' }}>
-                Chưa có hợp đồng điện tử nào. Hợp đồng sẽ tự động tạo ngay khi đơn hàng của khách hoàn tất thanh toán.
+                {stats.total > 0
+                  ? 'Không tìm thấy hợp đồng nào phù hợp với từ khóa hoặc bộ lọc trạng thái hiện tại.'
+                  : 'Chưa có hợp đồng điện tử nào. Hợp đồng sẽ tự động tạo ngay khi đơn hàng của khách hoàn tất thanh toán.'}
               </div>
             ) : (
               <table className="admin-table">
@@ -346,7 +359,12 @@ const ContractManagement: React.FC = () => {
                       </span>
                     </td>
                     <td>
-                      <button type="button" className="btn-icon" onClick={() => handleToggleTemplate(t.id)}>
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        style={{ padding: '5px 12px', fontSize: '12px' }}
+                        onClick={() => handleToggleTemplate(t.id)}
+                      >
                         {t.isActive ? 'Tạm ngừng' : 'Kích hoạt'}
                       </button>
                     </td>
@@ -363,17 +381,44 @@ const ContractManagement: React.FC = () => {
             </p>
             <form onSubmit={handleSaveTemplateVersion} style={{ display: 'grid', gap: '12px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                <input className="form-control" placeholder="Tên công ty Bên Bán" value={tplSeller.companyName} onChange={(e) => setTplSeller({ ...tplSeller, companyName: e.target.value })} required />
-                <input className="form-control" placeholder="Người đại diện" value={tplSeller.representative} onChange={(e) => setTplSeller({ ...tplSeller, representative: e.target.value })} required />
-                <input className="form-control" placeholder="Số điện thoại cửa hàng" value={tplSeller.phone} onChange={(e) => setTplSeller({ ...tplSeller, phone: e.target.value })} />
-                <input className="form-control" placeholder="Email cửa hàng" value={tplSeller.email} onChange={(e) => setTplSeller({ ...tplSeller, email: e.target.value })} />
-                <input className="form-control" placeholder="Địa chỉ trụ sở" value={tplSeller.address} onChange={(e) => setTplSeller({ ...tplSeller, address: e.target.value })} />
-                <input className="form-control" placeholder="Mã số thuế" value={tplSeller.taxCode} onChange={(e) => setTplSeller({ ...tplSeller, taxCode: e.target.value })} />
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Tên công ty Bên Bán</label>
+                  <input className="form-control" placeholder="Tên công ty Bên Bán" value={tplSeller.companyName} onChange={(e) => setTplSeller({ ...tplSeller, companyName: e.target.value })} required />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Người đại diện</label>
+                  <input className="form-control" placeholder="Người đại diện" value={tplSeller.representative} onChange={(e) => setTplSeller({ ...tplSeller, representative: e.target.value })} required />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Số điện thoại cửa hàng</label>
+                  <input className="form-control" placeholder="Số điện thoại cửa hàng" value={tplSeller.phone} onChange={(e) => setTplSeller({ ...tplSeller, phone: e.target.value })} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Email cửa hàng</label>
+                  <input className="form-control" placeholder="Email cửa hàng" value={tplSeller.email} onChange={(e) => setTplSeller({ ...tplSeller, email: e.target.value })} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Địa chỉ trụ sở</label>
+                  <input className="form-control" placeholder="Địa chỉ trụ sở" value={tplSeller.address} onChange={(e) => setTplSeller({ ...tplSeller, address: e.target.value })} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Mã số thuế</label>
+                  <input className="form-control" placeholder="Mã số thuế" value={tplSeller.taxCode} onChange={(e) => setTplSeller({ ...tplSeller, taxCode: e.target.value })} />
+                </div>
               </div>
 
-              <input className="form-control" placeholder="Tiêu đề mẫu hợp đồng *" value={tplTitle} onChange={(e) => setTplTitle(e.target.value)} required />
-              <textarea className="form-control" rows={2} placeholder="Lời mở đầu / Căn cứ pháp lý" value={tplPreamble} onChange={(e) => setTplPreamble(e.target.value)} />
-              <textarea className="form-control" rows={2} placeholder="Tóm tắt chính sách bảo hành" value={tplWarranty} onChange={(e) => setTplWarranty(e.target.value)} />
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Tiêu đề mẫu hợp đồng *</label>
+                <input className="form-control" placeholder="Tiêu đề mẫu hợp đồng *" value={tplTitle} onChange={(e) => setTplTitle(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Lời mở đầu / Căn cứ pháp lý</label>
+                <textarea className="form-control" rows={2} placeholder="Lời mở đầu / Căn cứ pháp lý" value={tplPreamble} onChange={(e) => setTplPreamble(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#555' }}>Tóm tắt chính sách bảo hành</label>
+                <textarea className="form-control" rows={2} placeholder="Tóm tắt chính sách bảo hành" value={tplWarranty} onChange={(e) => setTplWarranty(e.target.value)} />
+              </div>
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
