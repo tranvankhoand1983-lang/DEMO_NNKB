@@ -173,12 +173,21 @@ const CheckoutPage: React.FC = () => {
 
   const handleShippingSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^\d{10}$/.test((form.shipping.phone || '').trim())) {
+      showNotification('Số điện thoại nhận hàng phải gồm đúng 10 chữ số (VD: 0912345678).', 'error');
+      return;
+    }
     setStep('payment');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handlePayNow = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^\d{10}$/.test((form.shipping.phone || '').trim())) {
+      showNotification('Số điện thoại nhận hàng phải gồm đúng 10 chữ số (VD: 0912345678).', 'error');
+      setStep('shipping');
+      return;
+    }
     setIsProcessing(true);
 
     try {
@@ -420,10 +429,14 @@ const CheckoutPage: React.FC = () => {
                 <div className="form-group">
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
+                    title="Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678)"
                     className="form-control"
-                    placeholder="Số điện thoại"
+                    placeholder="Số điện thoại (10 chữ số)"
                     value={form.shipping.phone}
-                    onChange={e => updateShipping('phone', e.target.value)}
+                    onChange={e => updateShipping('phone', e.target.value.replace(/\D/g, '').slice(0, 10))}
                     required
                     autoComplete="tel"
                   />

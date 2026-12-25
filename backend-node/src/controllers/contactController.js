@@ -21,8 +21,8 @@ exports.createContactMessage = async (req, res) => {
     if (!EMAIL_REGEX.test(email) || email.length > 180) {
       return res.status(400).json({ message: 'Địa chỉ email không đúng định dạng.' });
     }
-    if (phone && (phone.length > 30 || !/^[0-9+\-\s().]{8,30}$/.test(phone))) {
-      return res.status(400).json({ message: 'Số điện thoại không đúng định dạng.' });
+    if (phone && !/^\d{10}$/.test(phone)) {
+      return res.status(400).json({ message: 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).' });
     }
     if (subject.length < 2 || subject.length > 200) {
       return res.status(400).json({ message: 'Vui lòng nhập chủ đề (từ 2 đến 200 ký tự).' });

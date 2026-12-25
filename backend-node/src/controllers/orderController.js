@@ -216,6 +216,10 @@ exports.placeOrder = async (req, res) => {
     const orderId = `ORD-${datePart}${Math.floor(1000 + Math.random() * 9000)}`;
 
     const ship = dto.shipping || {};
+    const rawPhone = String(dto.phone ?? ship.phone ?? (req.user ? req.user.phone : '') ?? '').trim();
+    if (!/^\d{10}$/.test(rawPhone)) {
+      return res.status(400).json({ message: 'Số điện thoại nhận hàng phải gồm đúng 10 chữ số (VD: 0912345678).' });
+    }
     const fullRecipient = (dto.recipientName || `${ship.firstName || ''} ${ship.lastName || ''}`.trim() || (req.user ? req.user.fullName : 'Khách hàng')).trim();
     const parts = fullRecipient.split(/\s+/);
     let firstName = fullRecipient;
@@ -381,7 +385,7 @@ exports.placeOrder = async (req, res) => {
       firstName,
       lastName,
       email: dto.email || ship.email || (req.user ? req.user.email : ''),
-      phone: dto.phone || ship.phone || (req.user ? req.user.phone : '') || '',
+      phone: rawPhone,
       company: dto.company || ship.company || '',
       address: dto.address || ship.address || '',
       apartment: dto.apartment || ship.apartment || '',

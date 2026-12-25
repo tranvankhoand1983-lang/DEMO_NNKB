@@ -65,8 +65,14 @@ const CustomerList: React.FC = () => {
     e.preventDefault();
     if (!editingCustomer) return;
 
+    const trimmedPhone = (formData.phone || '').trim();
+    if (trimmedPhone && !/^\d{10}$/.test(trimmedPhone)) {
+      alert('Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).');
+      return;
+    }
+
     try {
-      await api.put(`/customers/${editingCustomer.id}`, formData);
+      await api.put(`/customers/${editingCustomer.id}`, { ...formData, phone: trimmedPhone });
       setShowEditModal(false);
       fetchCustomers();
     } catch (error: any) {
@@ -219,8 +225,13 @@ const CustomerList: React.FC = () => {
                 <label>Số điện thoại</label>
                 <input
                   type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  pattern="[0-9]{10}"
+                  title="Số điện thoại phải gồm đúng 10 chữ số"
+                  placeholder="Nhập 10 chữ số (VD: 0912345678)"
                   value={formData.phone}
-                  onChange={(e) => setFormData({...formData, phone: e.target.value})}
+                  onChange={(e) => setFormData({...formData, phone: e.target.value.replace(/\D/g, '').slice(0, 10)})}
                 />
               </div>
               <div className="form-group">

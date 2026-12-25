@@ -114,7 +114,13 @@ exports.updateCustomer = async (req, res) => {
     }
 
     if (fullName) { user.fullName = fullName; user.name = fullName; }
-    if (phone !== undefined) user.phone = phone;
+    if (phone !== undefined) {
+      const cleanPhone = typeof phone === 'string' ? phone.trim() : (phone === null ? '' : String(phone).trim());
+      if (cleanPhone && !/^\d{10}$/.test(cleanPhone)) {
+        return res.status(400).json({ message: 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).' });
+      }
+      user.phone = cleanPhone || null;
+    }
 
     const isSelf = req.user && String(req.user.id) === String(user.id);
     let shouldRevokeSessions = false;

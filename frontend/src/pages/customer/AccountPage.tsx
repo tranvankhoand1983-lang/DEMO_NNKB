@@ -103,6 +103,11 @@ const AccountPage: React.FC = () => {
       setProfileError('Họ và tên phải có ít nhất 2 ký tự.');
       return;
     }
+    const trimmedPhone = profilePhone.trim();
+    if (trimmedPhone && !/^\d{10}$/.test(trimmedPhone)) {
+      setProfileError('Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).');
+      return;
+    }
 
     setIsSavingProfile(true);
     try {
@@ -342,11 +347,14 @@ const AccountPage: React.FC = () => {
                   <label className="account-form__label">Số Điện Thoại</label>
                   <input
                     type="tel"
+                    inputMode="numeric"
                     className="account-form__input"
                     value={profilePhone}
-                    onChange={e => { setProfilePhone(e.target.value); setProfileError(''); }}
-                    placeholder="Nhập số điện thoại liên hệ (VD: 0912345678)"
-                    maxLength={25}
+                    onChange={e => { setProfilePhone(e.target.value.replace(/\D/g, '').slice(0, 10)); setProfileError(''); }}
+                    placeholder="Nhập 10 chữ số (VD: 0912345678)"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
+                    title="Số điện thoại phải gồm đúng 10 chữ số"
                   />
                 </div>
                 <div className="account-form__group">

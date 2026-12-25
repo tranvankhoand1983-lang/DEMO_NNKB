@@ -179,6 +179,10 @@ exports.register = async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
     }
+    const cleanRegPhone = typeof phone === 'string' ? phone.trim() : '';
+    if (cleanRegPhone && !/^\d{10}$/.test(cleanRegPhone)) {
+      return res.status(400).json({ message: 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).' });
+    }
 
     if (inFlightRegisterEmails.has(normalizedEmail)) {
       return res.status(429).json({ message: 'Yêu cầu đăng ký đang được xử lý, vui lòng đợi trong giây lát.' });
@@ -214,7 +218,7 @@ exports.register = async (req, res) => {
       passwordUpdatedAt: new Date(),
       passwordHistory: [],
       tokenVersion: 0,
-      phone: phone || null,
+      phone: cleanRegPhone || null,
       defaultAddress: address || null,
       address: address || null,
       role: 'customer',
@@ -975,8 +979,8 @@ exports.updateProfile = async (req, res) => {
         return res.status(400).json({ message: 'Số điện thoại không hợp lệ.' });
       }
       const cleanPhone = body.phone.trim();
-      if (cleanPhone && (cleanPhone.length > 25 || !/^[0-9+\-\s().]{8,25}$/.test(cleanPhone))) {
-        return res.status(400).json({ message: 'Số điện thoại không đúng định dạng.' });
+      if (cleanPhone && !/^\d{10}$/.test(cleanPhone)) {
+        return res.status(400).json({ message: 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).' });
       }
       user.phone = cleanPhone;
     }

@@ -38,12 +38,18 @@ const ContactPage: React.FC = () => {
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const val = e.target.name === 'phone' ? e.target.value.replace(/\D/g, '').slice(0, 10) : e.target.value;
+    setFormData({ ...formData, [e.target.name]: val });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
+    const trimmedPhone = formData.phone.trim();
+    if (trimmedPhone && !/^\d{10}$/.test(trimmedPhone)) {
+      setStatus({ type: 'error', message: 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0912345678).' });
+      return;
+    }
     setLoading(true);
     setStatus(null);
 
@@ -167,7 +173,7 @@ const ContactPage: React.FC = () => {
               <div className="form-row">
                 <div className="form-group">
                   <label>Số điện thoại</label>
-                  <input type="tel" name="phone" value={formData.phone} onChange={handleChange} placeholder="0xxx xxx xxx" />
+                  <input type="tel" inputMode="numeric" name="phone" maxLength={10} pattern="[0-9]{10}" title="Số điện thoại phải gồm đúng 10 chữ số" value={formData.phone} onChange={handleChange} placeholder="Nhập 10 chữ số (VD: 0912345678)" />
                 </div>
                 <div className="form-group">
                   <label>Chủ đề *</label>
