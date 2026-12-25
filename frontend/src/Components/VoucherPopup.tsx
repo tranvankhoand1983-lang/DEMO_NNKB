@@ -59,14 +59,21 @@ const VoucherPopup: React.FC<VoucherPopupProps> = ({ isOpen, onClose }) => {
   const fetchAvailable = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.get('/promotions/available');
-      setPromotions(res.data || []);
+      const res = await api.get('/promotions/available', {
+        withCredentials: isAuthenticated,
+      });
+      const list: Promotion[] = Array.isArray(res.data) ? res.data : [];
+      setPromotions(
+        isAuthenticated
+          ? list
+          : list.map((p) => ({ ...p, isClaimed: false, isUsed: false }))
+      );
     } catch (error) {
       console.error('Error fetching vouchers:', error);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAuthenticated]);
 
   const fetchMyVouchers = useCallback(async () => {
     if (!isAuthenticated) {
@@ -81,6 +88,13 @@ const VoucherPopup: React.FC<VoucherPopupProps> = ({ isOpen, onClose }) => {
       console.error('Error fetching my vouchers:', error);
     } finally {
       setLoading(false);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMyVouchers([]);
+      setPromotions((prev) => prev.map((p) => ({ ...p, isClaimed: false, isUsed: false })));
     }
   }, [isAuthenticated]);
 
@@ -218,7 +232,7 @@ const VoucherPopup: React.FC<VoucherPopupProps> = ({ isOpen, onClose }) => {
                         </div>
 
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                          {promo.isClaimed ? (
+                          {isAuthenticated && promo.isClaimed ? (
                             <>
                               <span
                                 style={{

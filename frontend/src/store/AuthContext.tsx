@@ -265,8 +265,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(() => {
-    // Thu hồi phiên JWT ở Backend trước khi xóa token khỏi client
-    api.post('/account/logout').catch(() => {});
+    // Chụp lại token trước khi xóa khỏi sessionStorage để gửi chắc chắn lên Backend thu hồi phiên & xóa Cookie
+    const currentToken = sessionStorage.getItem('token');
+    api
+      .post(
+        '/account/logout',
+        {},
+        currentToken ? { headers: { Authorization: `Bearer ${currentToken}` } } : undefined
+      )
+      .catch(() => {});
     disconnectChatSocket();
     setUser(null);
     setIsAuthOpen(false);
