@@ -8,10 +8,13 @@ const { verifyTotp } = require('../utils/totp');
 const { recordSecurityEvent } = require('../middlewares/securityMiddleware');
 const { sendPasswordResetEmail } = require('../utils/emailService');
 const {
+  hashSession,
   generateChallenge,
   verifyChallenge,
+  getCaptchaVerifyThrottle,
+  recordCaptchaVerifyFailure,
+  clearCaptchaVerifyFailures,
   recordLoginFailure,
-  isCaptchaRequired,
   clearLoginFailures
 } = require('../utils/captchaService');
 const {
@@ -156,10 +159,39 @@ const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const findByEmailInsensitive = (email) =>
   User.findOne({ email: { $regex: `^${escapeRegex(email)}$`, $options: 'i' } });
 
-// GET /api/account/captcha — cấp thử thách CAPTCHA một lần (xác minh tại Backend)
+const CAPTCHA_SESSION_COOKIE = 'velmora_captcha_sid';
+
+const captchaCookieOptions = (req) => ({
+  ...cookieOptions(req),
+  maxAge: 30 * 60 * 1000 // Phiên thử thách CAPTCHA tồn tại 30 phút
+});
+
+const readCaptchaSession = (req) => {
+  const existing = req?.cookies && typeof req.cookies[CAPTCHA_SESSION_COOKIE] === 'string'
+    ? req.cookies[CAPTCHA_SESSION_COOKIE].trim()
+    : '';
+  return /^[a-f0-9-]{24,64}$/i.test(existing) ? existing : '';
+};
+
+const getOrCreateCaptchaSession = (req, res) => {
+  const existing = readCaptchaSession(req);
+  if (existing) return existing;
+  const freshSid = crypto.randomBytes(24).toString('hex');
+  res.cookie(CAPTCHA_SESSION_COOKIE, freshSid, captchaCookieOptions(req));
+  return freshSid;
+};
+
+const issueSessionCaptcha = (req, res) => {
+  const sid = getOrCreateCaptchaSession(req, res);
+  return generateChallenge({ sessionId: sid });
+};
+
+// GET /api/account/captcha — cấp thử thách CAPTCHA ảnh PNG một lần gắn với phiên trình duyệt
 exports.getCaptcha = (req, res) => {
   try {
-    const challenge = generateChallenge();
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('Pragma', 'no-cache');
+    const challenge = issueSessionCaptcha(req, res);
     return res.json(challenge);
   } catch (err) {
     return res.status(500).json({ message: 'Không thể tạo mã xác minh CAPTCHA.' });
@@ -246,12 +278,131 @@ exports.login = async (req, res) => {
     const twoFactorToken = typeof req.body.twoFactorToken === 'string' ? req.body.twoFactorToken.trim() : '';
     const captchaId = typeof req.body.captchaId === 'string' ? req.body.captchaId.trim() : '';
     const captchaAnswer = typeof req.body.captchaAnswer === 'string' ? req.body.captchaAnswer.trim() : '';
+    const requestCaptchaSid = readCaptchaSession(req);
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ message: 'Định dạng email không hợp lệ.' });
     }
 
-    // 0. Kiểm tra tài khoản (email) có đang bị khóa tạm thời do đăng nhập sai nhiều lần không (chống brute-force kể cả khi đổi IP)
+    // 0. Kiểm tra tạm chặn chống Bot nếu IP gửi mã CAPTCHA sai/thiếu liên tục quá ngưỡng
+    const botThrottle = getCaptchaVerifyThrottle(req.ip);
+    if (botThrottle.blocked) {
+      res.set('Retry-After', String(botThrottle.retryAfterSeconds));
+      recordSecurityEvent({
+        eventType: 'BOT_SUSPECTED',
+        severity: 'critical',
+        actorEmail: email || null,
+        ip: req.ip,
+        method: 'POST',
+        path: '/api/account/login',
+        statusCode: 429,
+        message: `Chặn IP nghi vấn Bot xác thực CAPTCHA liên tiếp (còn ${botThrottle.retryAfterSeconds}s)`
+      });
+      return res.status(429).json({
+        retryAfterSeconds: botThrottle.retryAfterSeconds,
+        message: `Phát hiện nhiều lần xác minh CAPTCHA thất bại liên tiếp. Vui lòng thử lại sau ${botThrottle.retryAfterSeconds} giây.`
+      });
+    }
+
+    // Kiểm tra trước ở bộ nhớ xem đây có phải bước 2 nhập mã 2FA OTP hợp lệ (đã vượt qua CAPTCHA + mật khẩu ở bước 1)
+    let decoded2FA = null;
+    if (otpCode && twoFactorToken) {
+      try {
+        const verified = jwt.verify(twoFactorToken, process.env.JWT_SECRET);
+        const sidMatch = !verified.sidHash || (requestCaptchaSid && verified.sidHash === hashSession(requestCaptchaSid));
+        if (
+          verified &&
+          verified.purpose === 'login_2fa' &&
+          String(verified.email || '').toLowerCase() === email &&
+          sidMatch
+        ) {
+          decoded2FA = verified;
+        }
+      } catch {
+        decoded2FA = null;
+      }
+    }
+
+    // 1. BẮT BUỘC xác minh CAPTCHA tại Backend TRƯỚC MỌI truy vấn tài khoản (chống bỏ qua CAPTCHA & chống dò tài khoản)
+    if (!decoded2FA) {
+      if (!captchaId || !captchaAnswer) {
+        const failInfo = recordCaptchaVerifyFailure(req.ip);
+        recordSecurityEvent({
+          eventType: failInfo.blocked ? 'BOT_SUSPECTED' : 'CAPTCHA_MISSING_BYPASS',
+          severity: failInfo.blocked ? 'critical' : 'warning',
+          actorEmail: email || null,
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/account/login',
+          statusCode: failInfo.blocked ? 429 : 403,
+          message: `Từ chối đăng nhập thiếu mã CAPTCHA (${email || 'unknown'}) — lần ${failInfo.count}`
+        });
+        if (failInfo.blocked) {
+          res.set('Retry-After', String(failInfo.retryAfterSeconds));
+          return res.status(429).json({
+            retryAfterSeconds: failInfo.retryAfterSeconds,
+            message: `Phát hiện hành vi gửi yêu cầu thiếu CAPTCHA liên tiếp. Vui lòng thử lại sau ${failInfo.retryAfterSeconds} giây.`
+          });
+        }
+        return res.status(403).json({
+          requiresCaptcha: true,
+          captcha: issueSessionCaptcha(req, res),
+          message: 'Vui lòng nhập mã xác minh CAPTCHA để đăng nhập.'
+        });
+      }
+
+      const capCheck = verifyChallenge(captchaId, captchaAnswer, requestCaptchaSid);
+      if (!capCheck.valid) {
+        const failInfo = recordCaptchaVerifyFailure(req.ip);
+        const evtType =
+          capCheck.code === 'REPLAY' || capCheck.code === 'REVOKED'
+            ? 'CAPTCHA_REPLAY_ATTEMPT'
+            : capCheck.code === 'SESSION_MISMATCH'
+            ? 'CAPTCHA_SESSION_MISMATCH'
+            : 'CAPTCHA_FAILED';
+        const evtSeverity =
+          evtType === 'CAPTCHA_REPLAY_ATTEMPT' || evtType === 'CAPTCHA_SESSION_MISMATCH' || failInfo.blocked
+            ? 'critical'
+            : 'warning';
+        recordSecurityEvent({
+          eventType: evtType,
+          severity: evtSeverity,
+          actorEmail: email || null,
+          ip: req.ip,
+          method: 'POST',
+          path: '/api/account/login',
+          statusCode: failInfo.blocked ? 429 : 400,
+          message: `Xác minh CAPTCHA thất bại [${capCheck.code}] (${email}): ${capCheck.reason}`
+        });
+        if (failInfo.blocked) {
+          recordSecurityEvent({
+            eventType: 'BOT_SUSPECTED',
+            severity: 'critical',
+            actorEmail: email || null,
+            ip: req.ip,
+            method: 'POST',
+            path: '/api/account/login',
+            statusCode: 429,
+            message: `Kích hoạt tạm chặn Bot ${failInfo.retryAfterSeconds}s sau ${failInfo.count} lần xác minh CAPTCHA sai liên tiếp`
+          });
+          res.set('Retry-After', String(failInfo.retryAfterSeconds));
+          return res.status(429).json({
+            retryAfterSeconds: failInfo.retryAfterSeconds,
+            message: `Phát hiện nhiều lần xác minh CAPTCHA thất bại liên tiếp. Vui lòng thử lại sau ${failInfo.retryAfterSeconds} giây.`
+          });
+        }
+        return res.status(400).json({
+          requiresCaptcha: true,
+          captcha: issueSessionCaptcha(req, res),
+          message: capCheck.reason
+        });
+      }
+
+      // CAPTCHA hợp lệ -> xóa bộ đếm sai CAPTCHA của IP này
+      clearCaptchaVerifyFailures(req.ip);
+    }
+
+    // 2. Truy vấn tài khoản & kiểm tra trạng thái khóa tạm thời theo từng tài khoản (chống brute-force đa IP)
     const user = await findByEmailInsensitive(email);
     const lockStatus = getAccountLockStatus(user);
     if (lockStatus.locked) {
@@ -270,58 +421,29 @@ exports.login = async (req, res) => {
       return res.status(429).json({
         locked: true,
         retryAfterMinutes: lockStatus.retryAfterMinutes,
+        requiresCaptcha: true,
+        captcha: issueSessionCaptcha(req, res),
         message: `Tài khoản tạm thời bị khóa do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút. Vui lòng thử lại sau ${lockStatus.retryAfterMinutes} phút hoặc sử dụng chức năng Quên mật khẩu.`
       });
     }
 
-    // Kiểm tra xem đây có phải bước 2 nhập mã 2FA OTP hợp lệ (đã xác minh CAPTCHA + mật khẩu ở bước 1)
-    let isValid2FAStep2 = false;
-    if (otpCode && twoFactorToken && user && user.twoFactorEnabled && user.twoFactorSecret) {
-      try {
-        const decoded2FA = jwt.verify(twoFactorToken, process.env.JWT_SECRET);
-        if (
-          decoded2FA &&
-          decoded2FA.purpose === 'login_2fa' &&
-          decoded2FA.id === user.id &&
-          String(decoded2FA.email || '').toLowerCase() === String(user.email || '').toLowerCase()
-        ) {
-          isValid2FAStep2 = true;
-        }
-      } catch {
-        isValid2FAStep2 = false;
-      }
+    // Xác nhận bổ sung bước 2FA khớp chính xác user trong DB
+    const isValid2FAStep2 = Boolean(
+      decoded2FA &&
+      user &&
+      decoded2FA.id === user.id &&
+      user.twoFactorEnabled &&
+      user.twoFactorSecret
+    );
+    if (decoded2FA && !isValid2FAStep2) {
+      return res.status(403).json({
+        requiresCaptcha: true,
+        captcha: issueSessionCaptcha(req, res),
+        message: 'Phiên xác thực 2FA không hợp lệ. Vui lòng nhập mã xác minh CAPTCHA để đăng nhập lại.'
+      });
     }
 
-    // 1. Bắt buộc xác minh CAPTCHA ngay từ lần đăng nhập đầu tiên (trừ bước 2 nhập 2FA đã qua bước 1 hợp lệ)
-    if (!isValid2FAStep2) {
-      if (!captchaId || !captchaAnswer) {
-        return res.status(403).json({
-          requiresCaptcha: true,
-          captcha: generateChallenge(),
-          message: 'Vui lòng nhập mã xác minh CAPTCHA để đăng nhập.'
-        });
-      }
-      const capCheck = verifyChallenge(captchaId, captchaAnswer);
-      if (!capCheck.valid) {
-        recordSecurityEvent({
-          eventType: 'CAPTCHA_FAILED',
-          severity: 'warning',
-          actorEmail: email || null,
-          ip: req.ip,
-          method: 'POST',
-          path: '/api/account/login',
-          statusCode: 400,
-          message: `Xác minh CAPTCHA thất bại (${email}): ${capCheck.reason}`
-        });
-        return res.status(400).json({
-          requiresCaptcha: true,
-          captcha: generateChallenge(),
-          message: capCheck.reason
-        });
-      }
-    }
-
-    // 2. Chặn mật khẩu quá đơn giản ngay từ bước đăng nhập
+    // 3. Chặn mật khẩu quá đơn giản ngay từ bước đăng nhập
     const pwCheck = validateUserPassword(password);
     if (!pwCheck.valid) {
       recordLoginFailure(req.ip, email);
@@ -341,14 +463,14 @@ exports.login = async (req, res) => {
           locked: true,
           retryAfterMinutes: acctLock.retryAfterMinutes,
           requiresCaptcha: true,
-          captcha: generateChallenge(),
+          captcha: issueSessionCaptcha(req, res),
           message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
         });
       }
       return res.status(400).json({
         message: pwCheck.message,
         requiresCaptcha: true,
-        captcha: generateChallenge()
+        captcha: issueSessionCaptcha(req, res)
       });
     }
 
@@ -367,7 +489,7 @@ exports.login = async (req, res) => {
       return res.status(401).json({
         message: 'Email hoặc mật khẩu không chính xác.',
         requiresCaptcha: true,
-        captcha: generateChallenge()
+        captcha: issueSessionCaptcha(req, res)
       });
     }
 
@@ -392,14 +514,14 @@ exports.login = async (req, res) => {
           locked: true,
           retryAfterMinutes: acctLock.retryAfterMinutes,
           requiresCaptcha: true,
-          captcha: generateChallenge(),
+          captcha: issueSessionCaptcha(req, res),
           message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do đăng nhập sai quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút. Vui lòng thử lại sau hoặc dùng Quên mật khẩu.`
         });
       }
       return res.status(401).json({
         message: 'Email hoặc mật khẩu không chính xác.',
         requiresCaptcha: true,
-        captcha: generateChallenge()
+        captcha: issueSessionCaptcha(req, res)
       });
     }
 
@@ -407,7 +529,7 @@ exports.login = async (req, res) => {
       return res.status(401).json({
         message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.',
         requiresCaptcha: true,
-        captcha: generateChallenge()
+        captcha: issueSessionCaptcha(req, res)
       });
     }
 
@@ -415,7 +537,13 @@ exports.login = async (req, res) => {
     if (user.twoFactorEnabled && user.twoFactorSecret) {
       if (!otpCode) {
         const twoFactorStepToken = jwt.sign(
-          { id: user.id, userId: user.id, email: user.email, purpose: 'login_2fa' },
+          {
+            id: user.id,
+            userId: user.id,
+            email: user.email,
+            sidHash: requestCaptchaSid ? hashSession(requestCaptchaSid) : null,
+            purpose: 'login_2fa'
+          },
           process.env.JWT_SECRET,
           { expiresIn: '5m' }
         );
@@ -445,14 +573,14 @@ exports.login = async (req, res) => {
             locked: true,
             retryAfterMinutes: acctLock.retryAfterMinutes,
             requiresCaptcha: true,
-            captcha: generateChallenge(),
+            captcha: issueSessionCaptcha(req, res),
             message: `Tài khoản tạm thời bị khóa ${acctLock.retryAfterMinutes} phút do nhập sai xác thực quá ${ACCOUNT_LOCK_MAX_FAILURES} lần trong 15 phút.`
           });
         }
         const resp = { message: 'Mã xác thực 2FA không chính xác hoặc đã hết hạn.' };
         if (!isValid2FAStep2) {
           resp.requiresCaptcha = true;
-          resp.captcha = generateChallenge();
+          resp.captcha = issueSessionCaptcha(req, res);
         }
         return res.status(401).json(resp);
       }
@@ -508,7 +636,8 @@ exports.login = async (req, res) => {
 
     return sendAuth(req, res, user, { avatar: user.avatar });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    console.error('[Login Error]:', err);
+    return res.status(500).json({ message: 'Có lỗi hệ thống xảy ra khi xác thực đăng nhập. Vui lòng thử lại sau.' });
   }
 };
 
@@ -610,7 +739,8 @@ exports.forceChangePassword = async (req, res) => {
 
     return sendAuth(req, res, user, { avatar: user.avatar });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    console.error('[Login Error]:', err);
+    return res.status(500).json({ message: 'Có lỗi hệ thống xảy ra khi xác thực đăng nhập. Vui lòng thử lại sau.' });
   }
 };
 

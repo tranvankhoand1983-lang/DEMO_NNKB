@@ -103,8 +103,11 @@ const AuthModal: React.FC = () => {
       const res = await api.get('/account/captcha');
       setCaptchaData(res.data);
       setCaptchaAnswer('');
-    } catch {
+    } catch (err: any) {
       setCaptchaLoadError(true);
+      if (err?.response?.status === 429 && err?.response?.data?.message) {
+        setError(err.response.data.message);
+      }
     } finally {
       setCaptchaLoading(false);
       captchaFetchingRef.current = false;
@@ -256,12 +259,17 @@ const AuthModal: React.FC = () => {
       }
       if (!requires2FA) {
         if (!captchaData) {
-          setError('Đang tải mã xác minh CAPTCHA, vui lòng thử lại.');
+          setError('Mã xác minh CAPTCHA chưa sẵn sàng. Vui lòng bấm "Tải lại mã" rồi thử lại.');
           fetchCaptcha();
           return;
         }
-        if (!captchaAnswer.trim()) {
+        const cleanCaptcha = captchaAnswer.trim().toUpperCase();
+        if (!cleanCaptcha) {
           setError('Vui lòng nhập mã xác minh CAPTCHA.');
+          return;
+        }
+        if (!/^[A-Z0-9]{5}$/.test(cleanCaptcha)) {
+          setError('Mã xác minh CAPTCHA phải gồm đúng 5 ký tự trong ảnh.');
           return;
         }
       } else if (!otpCode.trim()) {
@@ -432,7 +440,11 @@ const AuthModal: React.FC = () => {
 
               {error && <p className="auth-modal__error">{error}</p>}
 
-              <button type="submit" className="btn-primary auth-modal__submit" disabled={isLoading}>
+              <button
+                type="submit"
+                className="btn-primary auth-modal__submit"
+                disabled={isLoading || (authTab === 'login' && !requires2FA && (captchaLoading || !captchaData))}
+              >
                 {isLoading ? <span className="auth-modal__spinner" /> : 'Cập Nhật & Đăng Nhập Admin'}
               </button>
             </form>
@@ -497,7 +509,11 @@ const AuthModal: React.FC = () => {
                 </div>
               )}
 
-              <button type="submit" className="btn-primary auth-modal__submit" disabled={isLoading}>
+              <button
+                type="submit"
+                className="btn-primary auth-modal__submit"
+                disabled={isLoading || (authTab === 'login' && !requires2FA && (captchaLoading || !captchaData))}
+              >
                 {isLoading ? <span className="auth-modal__spinner" /> : 'Gửi Liên Kết Đặt Lại Mật Khẩu'}
               </button>
             </form>
@@ -706,19 +722,23 @@ const AuthModal: React.FC = () => {
                       disabled={captchaLoading || isLoading}
                       style={{ padding: '8px 12px', fontSize: '12px' }}
                     >
-                      {captchaLoading ? 'Đang tải...' : 'Đổi mã'}
+                      {captchaLoading ? 'Đang tải...' : captchaLoadError ? 'Tải lại mã' : 'Đổi mã'}
                     </button>
                   </div>
                   <input
                     id="auth-captcha"
                     type="text"
-                    maxLength={8}
+                    maxLength={5}
                     className="form-control"
                     placeholder="Nhập 5 ký tự trong ảnh"
                     value={captchaAnswer}
-                    onChange={(e) => { setCaptchaAnswer(e.target.value.toUpperCase()); setError(''); }}
+                    onChange={(e) => {
+                      setCaptchaAnswer(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5));
+                      setError('');
+                    }}
                     required
                     autoComplete="off"
+                    spellCheck={false}
                   />
                 </div>
               )}
@@ -756,7 +776,11 @@ const AuthModal: React.FC = () => {
 
               {error && <p className="auth-modal__error">{error}</p>}
 
-              <button type="submit" className="btn-primary auth-modal__submit" disabled={isLoading}>
+              <button
+                type="submit"
+                className="btn-primary auth-modal__submit"
+                disabled={isLoading || (authTab === 'login' && !requires2FA && (captchaLoading || !captchaData))}
+              >
                 {isLoading ? (
                   <span className="auth-modal__spinner" />
                 ) : authTab === 'login' ? (

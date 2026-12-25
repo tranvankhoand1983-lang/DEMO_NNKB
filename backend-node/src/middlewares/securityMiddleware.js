@@ -82,6 +82,52 @@ const authLimiter = rateLimit({
   }
 });
 
+// Giới hạn tần suất tạo mới mã CAPTCHA (chống Bot thu thập/spam tạo mã liên tục)
+const captchaGenerateLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'CAPTCHA_RATE_LIMIT',
+      severity: 'warning',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt giới hạn tần suất tạo mới mã CAPTCHA (nghi vấn Bot)'
+    });
+    return res.status(429).json({
+      status: 'error',
+      message: 'Bạn đã yêu cầu tạo mã CAPTCHA quá nhiều lần liên tiếp. Vui lòng chờ vài phút rồi thử lại.'
+    });
+  }
+});
+
+// Giới hạn tổng số request đến API đăng nhập theo IP (áp dụng kể cả khi nhập đúng CAPTCHA/mật khẩu)
+const loginRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    recordSecurityEvent({
+      eventType: 'LOGIN_FLOOD_RATE_LIMIT',
+      severity: 'critical',
+      ip: req.ip,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: 429,
+      message: 'Vượt tổng giới hạn tần suất gửi yêu cầu đăng nhập theo IP (chống Bot tự động)'
+    });
+    return res.status(429).json({
+      status: 'error',
+      message: 'Hệ thống phát hiện quá nhiều yêu cầu đăng nhập liên tiếp từ địa chỉ mạng của bạn. Vui lòng thử lại sau 15 phút.'
+    });
+  }
+});
+
 // Giới hạn tần suất chung cho toàn bộ API (chống spam/DDoS)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -303,6 +349,8 @@ module.exports = {
   deepSanitize,
   preventNoSqlInjection,
   authLimiter,
+  captchaGenerateLimiter,
+  loginRequestLimiter,
   apiLimiter,
   forgotPasswordLimiter,
   resetPasswordLimiter,
